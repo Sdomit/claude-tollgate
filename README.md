@@ -159,7 +159,7 @@ Off by default. Create `~/.claude/tollgate.json`:
 { "auto_cleanup": true, "cleanup_threshold": 160000 }
 ```
 
-When a turn ends with the session's context at or above `cleanup_threshold` tokens, the Stop hook has Claude write a handoff file before it stops, and tells you to run `/compact` or start a new session. It does this once per crossing and re-arms only after the context has been below the threshold again. The file is read on every run, so a change applies at the next turn. The [AI Usage Widget](https://github.com/Sdomit/claude-usage-widget) has an on/off switch for it.
+When a turn ends with the session's context at or above `cleanup_threshold` tokens, the Stop hook has Claude write a handoff file before it stops, and tells you to run `/compact` or start a new session. It does this once per crossing and re-arms only after the context has been below the threshold again. The file is read on every run, so a change applies at the next turn. The [AI Usage Widget](https://github.com/Sdomit/claude-usage-widget) has an on/off switch for it, and so does the bundled Token Optimizer bar: open its details row with the arrow and press `Auto-cleanup: on` or `off`. The bar's switch keeps `cleanup_threshold` and any other key in the file.
 
 What it cannot do: no hook can run `/compact` or clear a conversation. Claude Code's own setting does the real compaction. In `~/.claude/settings.json`:
 
