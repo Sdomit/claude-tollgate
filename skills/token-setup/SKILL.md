@@ -89,10 +89,8 @@ Warning: a `Read` deny rule is wider than its name. Claude Code also applies it,
       "Read(**/__pycache__/**)",
       "Read(**/.venv/**)",
       "Read(**/renders/**)",
-      "Read(**/cache/**)",
       "Read(**/plates/**)",
       "Read(**/footage/**)",
-      "Read(**/proxy/**)",
       "Read(**/*.exr)",
       "Read(**/*.dpx)",
       "Read(**/*.mov)",
@@ -112,6 +110,8 @@ Notes:
 
 - Patterns use gitignore syntax and are relative to the current directory. In user settings a leading `/` anchors at `~/.claude`, so do not use it here.
 - `.usda` stays readable on purpose. It is text and often the thing being debugged.
+- `cache` and `proxy` folders are not in the list on purpose. Both are common source folder names (`src/cache`, `api/proxy`), and a deny there would also block editing that code. Add them per project, in that project's settings, where they only hold media.
+- `node_modules` and `.venv` are in the list, so Claude cannot open a dependency's source. Remove those two lines in a project where you debug into dependencies.
 - Test once: restart Claude Code, check for startup warnings, ask it to read a denied file and confirm it is blocked.
 - Project-only exclusions go in `<project>\.claude\settings.json`.
 
@@ -166,6 +166,18 @@ claude plugin install codebase-memory@codebase-memory
 ```
 
 Do not also run its `install.ps1`. That registers the server twice.
+
+The marketplace add clones the whole repository (about 390 MB on 2026-12-14) and can hit Claude Code's 120 second git timeout. If it does, either raise the timeout for that one command or skip the plugin and register the same server directly. The plugin's own `.mcp.json` runs exactly this npx command; take the current version number from that file.
+
+```powershell
+$env:CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS = "600000"; claude plugin marketplace add DeusData/codebase-memory-mcp
+```
+
+```powershell
+claude mcp add -s user codebase-memory-mcp -- npx -y codebase-memory-mcp@0.13.0
+```
+
+Use one of the two, never both. Check with `claude mcp list` that the server shows as connected.
 
 ### Headroom (compresses tool output and history)
 
@@ -311,6 +323,8 @@ No figure in the lower half of this table was measured on this setup. They are o
 | Headroom | About 20% fewer input tokens for coding agents | author | No |
 | Caveman | 8.5% in a third-party test, more by author's count | JetBrains, author | No |
 | RTK | Between 5% cheaper and 7.6% more expensive | third-party tests | No |
+
+One measured data point, from the author's Windows PC on 2026-12-14, input tokens of a session's first model call on the same model: 102,053 before and 89,675 after (about 12% lower). The change was Step 2 and Step 3 plus the shorter router line: 16 unused user skills moved out, one MCP server with 255 tools taken out of user scope, one unused plugin disabled, a broken SessionStart hook fixed, and CLAUDE.md cut by 484 bytes. The two sessions ran in different folders, so treat the figure as approximate. Your own numbers will differ; measure them the same way with Tollgate stats.
 
 ## Troubleshooting
 
