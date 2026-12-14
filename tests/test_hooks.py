@@ -74,6 +74,11 @@ def calls(*tools, ts="2026-01-01T00:00:01.000Z"):
     return {"type": "assistant", "timestamp": ts, "message": {"content": blocks}}
 
 
+def reply(n):
+    usage = {"input_tokens": 2, "cache_creation_input_tokens": 0, "cache_read_input_tokens": n - 2, "output_tokens": 0}
+    return {"type": "assistant", "timestamp": "2026-01-01T00:00:01.000Z", "message": {"content": [], "usage": usage}}
+
+
 def edits(*paths):
     return calls(*[("Edit", {"file_path": p}) for p in paths])
 
@@ -190,12 +195,95 @@ def test_router():
     assert [p for p in yes if not router.codexable(p)] == []
     assert [p for p in no if router.codexable(p)] == []
     ctx = lambda prompt: hook([ROUTER], {"prompt": prompt})[1]
-    assert "CODEX-ABLE" in ctx("write a regex parser")
-    assert "ROUTER RULES" in ctx("مرحبا café") and "CODEX-ABLE" not in ctx("مرحبا café")
+    assert "CODEX-ABLE" in ctx("write a regex parser") and "ROUTER RULES" in ctx("write a regex parser")
     assert ctx("/model") == ""
     with open(os.path.join(HOME, ".claude", "tollgate-rules.md"), "w", encoding="utf-8") as f:
         f.write("MY RULES")
-    assert "MY RULES" in ctx("hi") and "ROUTER RULES" not in ctx("hi")
+    assert "MY RULES" in ctx("write a regex parser") and "ROUTER RULES" not in ctx("write a regex parser")
+
+
+def test_router_short_reminder():
+    """Full rules go only with flagged prompts; every other prompt gets one short line."""
+    ctx = lambda prompt: json.loads(hook([ROUTER], {"prompt": prompt})[1])["hookSpecificOutput"]["additionalContext"]
+    for prompt in ("مرحبا café", "what port does the dev server use?", ""):
+        assert ctx(prompt) == router.REMINDER, prompt
+    assert "\n" not in router.REMINDER and len(router.REMINDER) < 160
+    assert len(router.RULES) > 4 * len(router.REMINDER)
+    assert "CLAUDE.md" not in router.RULES
+
+
+def test_stats():
+    log = os.path.join(HOME, ".claude", "tollgate-stats.jsonl")
+    for p in (log, log + ".1"):
+        if os.path.exists(p):
+            os.remove(p)
+    report = lambda: hook([GUARD, "stats"], {})
+    assert report()[0] == 0 and "No stats yet" in report()[1]
+
+    sid = {"session_id": "stat0001-rest-of-the-id"}
+    big = os.path.join(BASE, "stats-big.log")
+    with open(big, "wb") as f:
+        f.write(b"x" * 150000)
+    hook([ROUTER], {**sid, "prompt": "write a regex parser"})
+    guard("codex", {**sid, "cwd": BASE, "tool_name": "Bash", "tool_input": {"command": 'codex exec "x"'}})
+    hook([ROUTER], {**sid, "prompt": "implement a retry decorator for the downloader"})
+    hook([ROUTER], {**sid, "prompt": "hello"})
+    assert "deny" in guard("read", {**sid, "tool_input": {"file_path": big}})
+    for i, n in enumerate((60000, 90000)):
+        assert guard("stop", {**sid, "transcript_path": transcript(f"stats{i}", [user("go"), reply(60000), reply(n)])}) == ""
+    with open(log, encoding="utf-8") as f:
+        events = [json.loads(line) for line in f]
+    assert [e["e"] for e in events] == ["prompt", "codex", "prompt", "prompt", "deny", "base", "stop", "stop"]
+    assert {e["s"] for e in events} == {"stat0001"} and "regex" not in json.dumps(events), "no prompt text in the log"
+    assert [e["n"] for e in events[5:]] == [60000, 60000, 90000]
+
+    rc, text, err = report()
+    assert rc == 0 and err == "", err
+    assert "median    60,000" in text and "median peak 90,000" in text, text
+    assert "3 prompts, 2 flagged Codex-able, 1 followed by a Codex run" in text and "1 full reads" in text, text
+    assert "One week of baselines" in text and "saved" not in text.lower()
+
+    os.remove(log)
+    os.makedirs(log)  # the log cannot be written: every hook still does its job
+    try:
+        assert "deny" in guard("read", {**sid, "tool_input": {"file_path": big}})
+        assert "CODEX-ABLE" in hook([ROUTER], {**sid, "prompt": "write a regex parser"})[1]
+        rc, _, err = hook([GUARD, "stop"], {**sid, "transcript_path": transcript("stats-ro", [user("go"), reply(70000)])})
+        assert rc == 0 and "Traceback" not in err, err
+    finally:
+        os.rmdir(log)
+
+
+def test_auto_cleanup():
+    cfg = os.path.join(HOME, ".claude", "tollgate.json")
+    os.makedirs(os.path.dirname(cfg), exist_ok=True)
+
+    def setup(text):
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def at(n, name):
+        return guard("stop", {"session_id": "clean001", "transcript_path": transcript("clean-" + name, [user("go"), reply(n)])})
+
+    if os.path.exists(cfg):
+        os.remove(cfg)
+    assert at(900000, "noconfig") == "", "off unless the config file turns it on"
+    setup('{"auto_cleanup": false, "cleanup_threshold": 50000}')
+    assert at(90000, "off") == ""
+    setup('{"auto_cleanup": true, "cleanup_threshold": 50000}')
+    first = json.loads(at(90000, "on"))
+    assert first["decision"] == "block" and "handoff" in first["reason"] and "90,000" in first["systemMessage"]
+    assert at(95000, "same-crossing") == "", "once per crossing, not at every Stop"
+    assert at(20000, "compacted") == ""
+    assert json.loads(at(60000, "second-crossing"))["decision"] == "block"
+    assert guard("stop", {"session_id": "clean001", "stop_hook_active": True,
+                          "transcript_path": transcript("clean-active", [user("go"), reply(99000)])}) == ""
+    assert at(40000, "under") == ""
+    setup('{"auto_cleanup": true}')
+    assert at(tg.CLEANUP_AT - 1, "default-under") == "" and "block" in at(tg.CLEANUP_AT, "default-over")
+    setup("{not json")
+    assert at(990000, "broken-config") == "", "an unreadable config means off"
+    os.remove(cfg)
 
 
 def test_dispatch():

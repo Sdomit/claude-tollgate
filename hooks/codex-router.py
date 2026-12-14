@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+import time
 
 # A prompt is flagged only when it has a coding verb AND a code noun, so "add milk to my
 # list" and "how does this function work?" stay unflagged.
@@ -24,25 +25,37 @@ CLAUDE_ONLY = re.compile(
     re.I,
 )
 
+STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
+# Sent with every prompt that is not flagged; the full rules cost about ten times as much.
+REMINDER = ("Tollgate: hand self-contained coding jobs to Codex (`codex exec -s workspace-write`), "
+            "never with sandbox-bypass flags.")
 RULES = (
-    "ROUTER RULES (global hook, always apply):\n"
-    "1. Obey the user's CLAUDE.md every turn.\n"
-    "2. Codex-first: any self-contained coding job (new script/function, tests, mechanical "
+    "ROUTER RULES (Codex-first):\n"
+    "1. Any self-contained coding job (new script/function, tests, mechanical "
     "refactor, bug fix with clear repro, boilerplate, format/lint fixes) goes to Codex, not "
     "your own tokens. Run:\n"
     '   codex exec --skip-git-repo-check -s workspace-write -C "<project dir>" '
     '-c model_reasoning_effort="high" -o "<scratchpad>/codex-out.md" "<self-contained brief>"\n'
     "   Then read ONLY codex-out.md + `git status --short` (it lists new files too); review "
     "`git diff`, run the project's tests, do not re-do the work. Never add sandbox-bypass flags.\n"
-    "3. Keep for yourself: planning, design, review of Codex output, cross-file judgment, "
+    "2. Keep for yourself: planning, design, review of Codex output, cross-file judgment, "
     "anything needing this chat's context, work done through MCP tools or the browser.\n"
-    "4. Brief Codex with paths, acceptance check, and 'no explanations'. One codex call per "
+    "3. Brief Codex with paths, acceptance check, and 'no explanations'. One codex call per "
     "task; batch small fixes."
 )
 
 
 def codexable(prompt):
     return bool(CODE_VERB.search(prompt) and CODE_NOUN.search(prompt) and not CLAUDE_ONLY.search(prompt))
+
+
+def log(event):
+    try:  # never fail a prompt over the stats log
+        os.makedirs(os.path.dirname(STATS), exist_ok=True)
+        with open(STATS, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), **event}) + "\n")
+    except OSError:
+        pass
 
 
 def main():
@@ -55,13 +68,17 @@ def main():
     if prompt.startswith("/"):
         return
 
-    try:  # your own rules replace the defaults
-        with open(os.path.expanduser("~/.claude/tollgate-rules.md"), encoding="utf-8") as f:
-            ctx = f.read().strip() or RULES
-    except OSError:
-        ctx = RULES
-    if codexable(prompt):
-        ctx += "\n>> THIS PROMPT LOOKS CODEX-ABLE: delegate it via rule 2 unless it clearly is not."
+    flagged = codexable(prompt)
+    sid = data.get("session_id") if isinstance(data, dict) else ""
+    log({"s": str(sid or "")[:8], "e": "prompt", "flag": flagged})
+    ctx = REMINDER
+    if flagged:
+        try:  # your own rules replace the defaults
+            with open(os.path.expanduser("~/.claude/tollgate-rules.md"), encoding="utf-8") as f:
+                ctx = f.read().strip() or RULES
+        except OSError:
+            ctx = RULES
+        ctx += "\n>> THIS PROMPT LOOKS CODEX-ABLE: delegate it to Codex unless it clearly is not."
 
     print(json.dumps({
         "hookSpecificOutput": {

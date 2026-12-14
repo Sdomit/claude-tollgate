@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+import time
 
 MAX_READ = 100 * 1024
 MAX_LINES = 2000
@@ -10,6 +11,9 @@ EXEMPT_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".pdf", ".exr", 
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
 DOC_EXT = {".md", ".txt", ".rst", ".log"}
 LOG = os.path.expanduser("~/.claude/hooks/codex-usage.log")
+STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
+CONFIG = os.path.expanduser("~/.claude/tollgate.json")  # {"auto_cleanup": bool, "cleanup_threshold": tokens}
+CLEANUP_AT = 160_000
 
 # `codex exec` at a command position: after a separator, behind wrappers, env assignments or a path.
 # ponytail: misses global flags before `exec` (codex -m x exec) and calls nested in a quoted
@@ -33,6 +37,53 @@ def out(obj):
 def deny(reason):
     out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                 "permissionDecisionReason": reason}})
+
+
+def log_event(data, event, **fields):
+    """One JSON line per event. Never raises: a hook must not fail a turn over its own log."""
+    try:
+        os.makedirs(os.path.dirname(STATS), exist_ok=True)
+        if os.path.exists(STATS) and os.path.getsize(STATS) > 1 << 20:
+            os.replace(STATS, STATS + ".1")
+        with open(STATS, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "s": str(data.get("session_id") or "")[:8],
+                                "e": event, **fields}) + "\n")
+    except OSError:
+        pass
+
+
+def load_events(sid=None):
+    """Logged events, oldest first; only one session's when sid is given."""
+    events = []
+    for path in (STATS + ".1", STATS):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if sid is not None and sid not in line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(e, dict) and isinstance(e.get("t"), str) and sid in (None, e.get("s")):
+                        events.append(e)
+        except OSError:
+            pass
+    return events
+
+
+def config():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return c if isinstance(c, dict) else {}
+
+
+def threshold(cfg):
+    t = cfg.get("cleanup_threshold")
+    return t if type(t) is int and t > 0 else CLEANUP_AT
 
 
 def tool_input(data):
@@ -94,6 +145,7 @@ def read_cap(data):
     if size > MAX_READ:
         deny(f"{path} is {size // 1024}KB (>100KB rule). Grep for the relevant part, or Read with a "
              f"limit of at most {MAX_LINES} lines (add offset to move the window).")
+        log_event(data, "deny", kb=size // 1024)
 
 
 def codex_pre(data):
@@ -169,6 +221,7 @@ def codex_check(data):
     target = target_dir(cmd, m, data.get("cwd") or os.getcwd())
     background = bool(ti.get("run_in_background"))
     log_usage(target, background)
+    log_event(data, "codex")
     if background:
         note = (f"CODEX POST-CHECK: Codex is still running in the background, so nothing was checked. When it "
                 f"finishes, run `git status --short` in {target}, review `git diff` and run the project's tests. "
@@ -285,27 +338,180 @@ def tally(entries):
     return files, codex
 
 
-def compliance(data):
-    path = data.get("transcript_path")
-    if data.get("stop_hook_active") or not isinstance(path, str):
-        return
+def compliance(path):
     try:
         entries, since = turn_entries(path)
         if isinstance(since, str):
             entries += subagent_entries(path, since)
     except OSError:
-        return
+        return None
     files, codex = tally(entries)
     if len(files) >= 3 and not codex:
-        out({"systemMessage": f"Token guard: Claude edited {len(files)} code files itself with no Codex call this turn."})
+        return f"Token guard: Claude edited {len(files)} code files itself with no Codex call this turn."
 
 
-MODES = {"read": read_cap, "pre": codex_pre, "codex": codex_check, "stop": compliance}
+def tokens(e, output=True):
+    """Context tokens of a main-thread assistant entry: what the model read, plus what it wrote."""
+    msg = e.get("message")
+    u = msg.get("usage") if isinstance(msg, dict) else None
+    if e.get("type") != "assistant" or e.get("isSidechain") or not isinstance(u, dict):
+        return 0
+    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens") + (("output_tokens",) if output else ())
+    return sum(u[k] for k in keys if type(u.get(k)) is int)
+
+
+def baseline(path):
+    """Input tokens of the session's first model call: what loads before any work is done."""
+    import itertools
+    with open(path, "rb") as f:
+        for raw in itertools.islice(f, 500):
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            n = tokens(e, output=False) if isinstance(e, dict) else 0
+            if n:
+                return n
+    return 0
+
+
+def track(data, path):
+    """Logs the session baseline (once) and the context size; returns that size when auto-cleanup is due."""
+    import itertools
+    sid = str(data.get("session_id") or "")[:8]
+    try:  # the last model call is within the last few entries; never walk a whole transcript for it
+        ctx = next((n for n in map(tokens, itertools.islice(entries_reversed(path), 300)) if n), 0)
+        seen = load_events(sid)
+        if ctx and not any(e.get("e") == "base" for e in seen):
+            log_event(data, "base", n=baseline(path) or ctx)
+    except OSError:
+        return 0
+    if not ctx:
+        return 0
+    log_event(data, "stop", n=ctx)
+    cfg = config()
+    if cfg.get("auto_cleanup") is not True or ctx < threshold(cfg):
+        return 0
+    for e in reversed(seen):  # once per crossing: re-armed only after the context has been under the threshold
+        if e.get("e") == "cleanup":
+            return 0
+        if e.get("e") == "stop" and type(e.get("n")) is int and e["n"] < threshold(cfg):
+            break
+    log_event(data, "cleanup", n=ctx, thr=threshold(cfg))
+    return ctx
+
+
+def stop_check(data):
+    path = data.get("transcript_path")
+    if data.get("stop_hook_active") or not isinstance(path, str):
+        return
+    warn, ctx = compliance(path), track(data, path)
+    res, notes = {}, [warn] if warn else []
+    if ctx:
+        thr = threshold(config())
+        res = {"decision": "block", "reason": (
+            f"Tollgate auto-cleanup: this session's context is {ctx:,} tokens, past the {thr:,} threshold in "
+            "~/.claude/tollgate.json. Before you stop, write the handoff file now: use the handoff skill if there is "
+            "one, otherwise a short HANDOFF.md with goal, status, next step, key files and a paste-ready resume "
+            "prompt. Then tell the user to run /compact or to start a new session from that file. Start no other work.")}
+        notes.append(f"Tollgate auto-cleanup: context is {ctx:,} tokens (threshold {thr:,}). Claude is writing a "
+                     "handoff; then run /compact or start a new session.")
+    if notes:
+        out({**res, "systemMessage": " ".join(notes)})
+
+
+def stats():
+    """Report for a human: measured numbers only. A hook cannot measure tokens saved, so none are claimed."""
+    import datetime
+    import statistics
+    events = load_events()
+    if not events:
+        print(f"No stats yet. The hooks fill {STATS} as you work.")
+        return
+    med = lambda xs: int(statistics.median(xs))
+    num = lambda e: e["n"] if type(e.get("n")) is int else 0
+    kinds, sessions = {}, {}
+    for e in events:
+        kinds.setdefault(e.get("e"), []).append(e)
+        sessions.setdefault(e.get("s"), []).append(e)
+    print(f"Tollgate stats, {events[0]['t'][:10]} to {events[-1]['t'][:10]}, {len(sessions)} sessions")
+
+    weeks = {}
+    for e in kinds.get("base", []):
+        try:
+            day = datetime.date.fromisoformat(e["t"][:10])
+        except ValueError:
+            continue
+        weeks.setdefault((day - datetime.timedelta(days=day.weekday())).isoformat(), []).append(num(e))
+    print("\nBaseline: input tokens of each session's first model call, by week (Monday date)")
+    for w in sorted(weeks):
+        v = weeks[w]
+        print(f"  {w}  sessions {len(v):>3}  median {med(v):>9,}  min {min(v):>9,}  max {max(v):>9,}")
+    if not weeks:
+        print("  none yet: a baseline is logged at the first Stop of a session")
+
+    peaks, growth, flagged, followed = [], [], 0, 0
+    for evs in sessions.values():
+        stops = [num(e) for e in evs if e.get("e") == "stop"]
+        base = next((num(e) for e in evs if e.get("e") == "base"), 0)
+        if stops:
+            peaks.append(max(stops))
+            if base:
+                growth.append((base, max(stops)))
+        pending = False
+        for e in evs:  # a flag counts as followed when a Codex run comes before the session's next prompt
+            if e.get("e") == "prompt":
+                pending = e.get("flag") is True
+                flagged += pending
+            elif e.get("e") == "codex" and pending:
+                followed, pending = followed + 1, False
+    print("\nContext growth per session (baseline to largest context seen at a Stop)")
+    if growth:
+        print(f"  sessions {len(growth)}  median start {med([b for b, _ in growth]):,}  median peak "
+              f"{med([p for _, p in growth]):,}  largest peak {max(peaks):,}")
+    else:
+        print("  none yet")
+    denials = len(kinds.get("deny", []))
+    cfg = config()
+    thr = threshold(cfg)
+    print(f"\nRead guard: {denials} full reads of files over 100KB denied")
+    print(f"Router: {len(kinds.get('prompt', []))} prompts, {flagged} flagged Codex-able, {followed} followed by a "
+          f"Codex run; {len(kinds.get('codex', []))} Codex runs in total")
+    print(f"Auto-cleanup: {'on' if cfg.get('auto_cleanup') is True else 'off'}, threshold {thr:,} tokens, "
+          f"{len(kinds.get('cleanup', []))} triggers")
+
+    tips, order = [], sorted(weeks)
+    if len(order) > 1:
+        delta = med(weeks[order[-1]]) - med(weeks[order[0]])
+        if delta > 0:
+            tips.append(f"Baseline rose {delta:,} tokens since the week of {order[0]} (weekly medians). Run /context "
+                        "and look for a new plugin, skill or MCP server.")
+        elif delta < 0:
+            tips.append(f"Baseline fell {-delta:,} tokens since the week of {order[0]} (weekly medians).")
+    elif order:
+        tips.append(f"One week of baselines so far (median {med(weeks[order[0]]):,}). Run this again after your next "
+                    "change to compare.")
+    if flagged >= 5 and followed * 2 < flagged:
+        tips.append(f"Only {followed} of {flagged} flagged prompts were followed by a Codex run. If the flags are "
+                    "wrong, tighten the router patterns; if they are right, tighten your rules.")
+    over = sum(p >= thr for p in peaks)
+    if over and cfg.get("auto_cleanup") is not True:
+        tips.append(f"{over} session{'s'[:over != 1]} grew past {thr:,} tokens with auto-cleanup off. Turn it on in "
+                    f"{CONFIG}.")
+    print("\nPointers")
+    for tip in tips or ["Nothing to change yet."]:
+        print("  - " + tip)
+
+
+MODES = {"read": read_cap, "pre": codex_pre, "codex": codex_check, "stop": stop_check}
 
 if __name__ == "__main__":
-    handler = MODES.get(sys.argv[1] if len(sys.argv) > 1 else "")
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "stats":  # run by hand, reads no stdin
+        sys.exit(stats())
+    handler = MODES.get(mode)
     if not handler:
-        sys.exit("usage: token-guard.py " + "|".join(MODES))
+        sys.exit("usage: token-guard.py " + "|".join(MODES) + "|stats")
     try:
         payload = json.load(sys.stdin.buffer)  # bytes: Windows would decode piped text as cp1252
     except ValueError:
