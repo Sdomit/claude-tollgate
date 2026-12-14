@@ -1,0 +1,380 @@
+name: Refresh model prices
+
+# Keeps every engine's price table current without a human editing it.
+#
+# Once a day this rebuilds skills/token-optimizer/pricing/prices.json (plus the
+# generated OpenClaw/OpenCode tables) from Anthropic's pricing page and the
+# LiteLLM price feed. Nothing changed: the run ends. Prices changed within the
+# safety valve and every test passes: it bumps the patch version, releases, and
+# dispatches signing, exactly like a manual release. A price moving beyond 2x,
+# a model disappearing, or any test failing: it opens a PR for a human instead.
+#
+# Five jobs. `refresh` builds the change as one patch; `pytest` and `native`
+# test exactly that patch, sliced over 8 machines like tests.yml; `dist` rebuilds
+# the compiled files from its source; `publish` applies the same patch and releases it or opens the PR. Until 5.13.86 all of
+# it ran serially in one 40 minute job that also ran the split-lane replay
+# proofs (minutes each, pinned to 5.13.64, excluded from tests.yml). From
+# 2026-11-06 every run was cancelled at the limit, before the PR step: no
+# release, no PR, and only a grey "cancelled".
+#
+# All fetching happens here, in CI. The plugin only reads the bundled file, so
+# users get new prices through their normal update with zero runtime network.
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+# Only publish can write; the jobs that build and test can only read.
+permissions:
+  contents: read
+
+# One refresh at a time; a slow run is never cancelled mid-release.
+concurrency:
+  group: refresh-prices
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      code: ${{ steps.refresh.outputs.code }}
+      patch_sha256: ${{ steps.pack.outputs.patch_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Rebuild the price table
+        id: refresh
+        run: |
+          set +e
+          python3 scripts/refresh_prices.py --summary "$RUNNER_TEMP/prices-summary.md"
+          code=$?
+          set -e
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          case "$code" in
+            0)  echo "No price changes." ;;
+            10) echo "Prices changed within the safety valve." ;;
+            3)  echo "Prices changed beyond the safety valve; a human reviews this one." ;;
+            *)  echo "::error::refresh_prices.py failed ($code); nothing written."; exit "$code" ;;
+          esac
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.refresh.outputs.code != '0'
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.refresh.outputs.code != '0'
+
+      - name: Regenerate compiled output and mirrors
+        if: steps.refresh.outputs.code != '0'
+        run: |
+          set -euo pipefail
+          (cd openclaw && npm ci --ignore-scripts && npm run build)
+          bash scripts/sync-codex-marketplace-plugin.sh
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "skills/token-optimizer/scripts")
+          import cowork_install
+          cowork_install.build_committed_plugin(Path(".").resolve())
+          PY
+
+      - name: Pack the change
+        id: pack
+        if: steps.refresh.outputs.code != '0'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/change"
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/change/prices.patch"
+          test -s "$RUNNER_TEMP/change/prices.patch"
+          sha=$(sha256sum "$RUNNER_TEMP/change/prices.patch")
+          echo "patch_sha256=${sha%% *}" >> "$GITHUB_OUTPUT"
+          cp "$RUNNER_TEMP/prices-summary.md" "$RUNNER_TEMP/change/"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.refresh.outputs.code != '0'
+        with:
+          name: price-change
+          path: ${{ runner.temp }}/change
+          if-no-files-found: error
+          retention-days: 14
+
+  # Rebuilds openclaw/dist from the checked source only, in a job that can read
+  # and nothing else. publish commits no compiled file that differs from this.
+  dist:
+    needs: refresh
+    if: needs.refresh.outputs.code == '10' || needs.refresh.outputs.code == '3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      dist_sha256: ${{ steps.rebuild.outputs.dist_sha256 }}
+      dist_release_sha256: ${{ steps.rebuild.outputs.dist_release_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: price-change
+          path: ${{ runner.temp }}/change
+      - name: Rebuild the compiled output
+        id: rebuild
+        env:
+          PATCH_SHA256: ${{ needs.refresh.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/price_patch.py check --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch"
+          git apply --index -- "$RUNNER_TEMP/change/prices.patch"
+          rm -rf openclaw/dist
+          (cd openclaw && npm ci --ignore-scripts && npm run build)
+          git add -A openclaw/dist
+          sha=$(git show HEAD:scripts/price_patch.py | python3 -I - dist-hash)
+          echo "dist_sha256=$sha" >> "$GITHUB_OUTPUT"
+          # The release bumps the version first, which lands in dashboard.js.
+          python3 scripts/bump_patch_version.py
+          (cd openclaw && npm run build)
+          git add -A openclaw/dist
+          sha=$(git show HEAD:scripts/price_patch.py | python3 -I - dist-hash)
+          echo "dist_release_sha256=$sha" >> "$GITHUB_OUTPUT"
+
+  # The same gate as tests.yml: every file in exactly one of 8 slices, same
+  # exclusion. Step timeouts fail a hung slice with its log instead of
+  # cancelling the job silently.
+  pytest:
+    needs: refresh
+    if: needs.refresh.outputs.code == '10' || needs.refresh.outputs.code == '3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: price-change
+          path: ${{ runner.temp }}/change
+      - name: Run the test suites
+        timeout-minutes: 25
+        env:
+          TO_TEST_SHARD: ${{ matrix.shard }}/8
+          PYTHONUNBUFFERED: "1"
+          PATCH_SHA256: ${{ needs.refresh.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/price_patch.py check --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch"
+          git apply --index -- "$RUNNER_TEMP/change/prices.patch"
+          python -m pip install --quiet pytest
+          python -m pytest tests/ -v -rs --durations=15 --ignore-glob='tests/test_measure_split_lane*.py'
+
+  native:
+    needs: refresh
+    if: needs.refresh.outputs.code == '10' || needs.refresh.outputs.code == '3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: price-change
+          path: ${{ runner.temp }}/change
+      - name: Run the OpenClaw and OpenCode suites
+        timeout-minutes: 20
+        env:
+          PATCH_SHA256: ${{ needs.refresh.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/price_patch.py check --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch"
+          git apply --index -- "$RUNNER_TEMP/change/prices.patch"
+          (cd openclaw && npm ci --ignore-scripts && for f in $(find src -name '*.test.*' | sort); do bun test "./$f"; done)
+          (cd opencode && bun install --frozen-lockfile --ignore-scripts && bun test)
+
+  # Always runs, so a failed, timed-out or cancelled job above still ends in a
+  # review PR and a red run, never in nothing. Without a rebuild to compare with
+  # (dist failed) nothing is committed, not even for review: a red run only.
+  publish:
+    needs: [refresh, pytest, native, dist]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write        # commit, tag, release
+      pull-requests: write   # review PR
+      actions: write         # dispatch sign-release (GITHUB_TOKEN releases do not trigger it)
+    env:
+      CODE: ${{ needs.refresh.outputs.code }}
+      TESTS_OK: ${{ needs.pytest.result == 'success' && needs.native.result == 'success' && needs.dist.result == 'success' }}
+      RESULTS: "refresh=${{ needs.refresh.result }} pytest=${{ needs.pytest.result }} native=${{ needs.native.result }} dist=${{ needs.dist.result }}"
+      DIST_SHA256: ${{ needs.dist.outputs.dist_sha256 }}
+      DIST_RELEASE_SHA256: ${{ needs.dist.outputs.dist_release_sha256 }}
+    steps:
+      - name: The price build must have finished
+        if: needs.refresh.result != 'success'
+        run: |
+          echo "::error::Price build did not finish ($RESULTS). No prices shipped."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.CODE != '0'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: env.CODE != '0'
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: env.CODE == '10' && env.TESTS_OK == 'true'
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.CODE != '0'
+        with:
+          name: price-change
+          path: ${{ runner.temp }}/change
+      # Before anything is applied: the packed bytes, and nothing but price files.
+      # Release or review is decided here, against the trusted base, never by
+      # the fetch job's code alone: it can only make the decision stricter.
+      - name: Apply the tested change
+        id: apply
+        if: env.CODE != '0'
+        env:
+          PATCH_SHA256: ${{ needs.refresh.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/price_patch.py check --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch"
+          decision=$(python3 -I scripts/price_patch.py decide --sha256 "$PATCH_SHA256" "$RUNNER_TEMP/change/prices.patch")
+          if [ "$CODE" != "10" ]; then decision=3; fi
+          echo "code=$decision" >> "$GITHUB_OUTPUT"
+          git apply --index -- "$RUNNER_TEMP/change/prices.patch"
+          cp "$RUNNER_TEMP/change/prices-summary.md" "$RUNNER_TEMP/prices-summary.md"
+
+      - name: Release the new prices
+        if: steps.apply.outputs.code == '10' && env.TESTS_OK == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Release only what was tested: if main moved meanwhile (a human
+          # release, say), stop. Tomorrow's run starts from the new main.
+          git fetch origin main --tags
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::main moved since these prices were tested; not releasing. The next run retries."
+            exit 1
+          fi
+          (cd openclaw && npm ci --ignore-scripts)
+          python -m pip install --quiet pytest
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          VERSION=$(python3 scripts/bump_patch_version.py)
+          TAG="v${VERSION}"
+          # The bump also updates the OpenClaw fallback in TypeScript. The
+          # earlier build/test ran before it; rebuild the shipped dist and gate
+          # the new labels before tagging and publishing.
+          (cd openclaw && npm run build)
+          python -m pytest tests/test_version_constant_tracks_manifest.py -q
+          bash scripts/sync-codex-marketplace-plugin.sh
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "skills/token-optimizer/scripts")
+          import cowork_install
+          cowork_install.build_committed_plugin(Path(".").resolve())
+          PY
+          python3 - "$VERSION" "$RUNNER_TEMP/prices-summary.md" "$RUNNER_TEMP/release-notes.md" <<'PY'
+          import sys, datetime
+          from pathlib import Path
+          version, summary, notes_path = sys.argv[1], Path(sys.argv[2]).read_text(), Path(sys.argv[3])
+          # Release notes stay one line: which models got current prices, by name.
+          models = []
+          for l in summary.splitlines():
+              if l.startswith("- ") and "->" in l and "." in l.split(":")[0]:
+                  name = l[2:].split(":")[0].split(".", 1)[1]
+                  if name not in models:
+                      models.append(name)
+          shown = ", ".join(models[:8]) + (f" and {len(models) - 8} more" if len(models) > 8 else "")
+          line = f"- Up-to-date model prices: {shown}."
+          notes_path.write_text(line + "\n")
+          entry = [f"## [{version}] - {datetime.date.today().isoformat()}", "", line]
+          path = Path("CHANGELOG.md")
+          text = path.read_text()
+          head = "# Changelog\n\n"
+          assert text.startswith(head)
+          path.write_text(head + "\n".join(entry) + "\n\n" + text[len(head):])
+          PY
+          git add -A
+          git show HEAD:scripts/price_patch.py | python3 -I - staged-release --sha256 "$DIST_RELEASE_SHA256"
+          git commit -m "chore(prices): automatic price refresh, release ${TAG}"
+          git tag "$TAG"
+          # Commit and tag land together or not at all (--atomic). No rebase
+          # retry: a rejected push means main moved or the tag exists, and
+          # rebasing would release a combination nobody tested.
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          # Run from the tag: the npm-publish environment only accepts v* refs.
+          gh workflow run sign-release.yml --ref "$TAG" -f tag="$TAG"
+          echo "Released $TAG and dispatched signing."
+
+      - name: Open a review PR instead
+        if: steps.apply.outputs.code == '3' || (steps.apply.outputs.code == '10' && env.TESTS_OK != 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # One standing branch: an unreviewed change updates the same PR daily
+          # instead of opening a new one each morning.
+          BRANCH="prices/refresh-review"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add -A
+          git show HEAD:scripts/price_patch.py | python3 -I - staged-review --sha256 "$DIST_SHA256"
+          git commit -m "chore(prices): price refresh needs review"
+          git push --force origin "$BRANCH"
+          {
+            echo "The daily price refresh did not ship automatically."
+            echo
+            if [ "$TESTS_OK" != "true" ]; then
+              echo "**Tests did not pass with the new prices** ($RESULTS): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              echo
+            fi
+            cat "$RUNNER_TEMP/prices-summary.md"
+          } > "$RUNNER_TEMP/pr-body.md"
+          OPEN=$(gh pr list --head "$BRANCH" --base main --state open --json number -q '.[0].number')
+          if [ -n "$OPEN" ]; then
+            gh pr edit "$OPEN" --body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "Price refresh needs review" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+
+      - name: Fail the run when tests did not pass
+        if: always() && env.CODE != '' && env.CODE != '0' && env.TESTS_OK != 'true'
+        run: |
+          echo "::error::Price change not released: $RESULTS. Review PR: prices/refresh-review."
+          exit 1
