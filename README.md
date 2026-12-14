@@ -2,9 +2,9 @@
 
 **Send the coding to Codex. Keep Claude for the thinking.**
 
-Tollgate is a small set of Claude Code hooks. On every prompt it reminds Claude to hand self-contained coding jobs to the Codex CLI, then it checks what Codex changed, and it blocks the most common ways a session burns tokens for nothing.
+Tollgate is a small set of Claude Code hooks. It reminds Claude to hand self-contained coding jobs to the Codex CLI, checks what Codex changed, blocks the most common ways a session burns tokens for nothing, and keeps a small log so you can see over time whether any of it is working.
 
-Two Python files, standard library only, no background service.
+Two Python files and one skill, standard library only, no background service.
 
 ![Tollgate hooks reacting to a prompt, a Codex run, a sandbox bypass, a large read and unrouted edits](docs/demo.gif)
 
@@ -14,17 +14,18 @@ Two Python files, standard library only, no background service.
 ![Output of all five Tollgate hooks](docs/screenshot.png)
 </details>
 
-Both images are the hooks' real output, rendered by `docs/demo.py`.
+Both images are the hooks' real output, rendered by `docs/demo.py` (recorded with version 1.0; the router line reads slightly differently now).
 
 ## What it does
 
 | When | Hook | Effect |
 |------|------|--------|
-| You send a prompt | Router | Adds four short routing rules to Claude's context. Flags prompts that look like pure coding work as "Codex-able". |
+| You send a prompt | Router | Flags prompts that look like pure coding work as "Codex-able" and adds three routing rules to those. Every other prompt gets one short reminder line. |
 | Claude reads a file | Read guard | Blocks a full read of any text file over 100KB. Claude has to grep, or read a window of up to 2000 lines. |
 | Claude runs a shell command | Sandbox guard | Blocks a Codex command that switches off the sandbox or approvals (`--dangerously-*`, `--yolo`, `danger-full-access`). |
 | A `codex exec` finishes | Post-check | Gives Claude `git status --short` for the folder Codex worked in, so it reviews the change instead of redoing it. Logs each run. |
-| Claude finishes a turn | Stop check | Warns you when Claude edited three or more code files itself without calling Codex. |
+| Claude finishes a turn | Stop check | Warns you when Claude edited three or more code files itself without calling Codex. Logs the session's context size. Runs auto-cleanup if you turned it on. |
+| You ask for it | Stats | `token-guard.py stats` prints what the hooks measured, with pointers on what to change next. |
 
 ## Install
 
@@ -38,6 +39,15 @@ In Claude Code:
 ```
 
 Start a new session. That is all.
+
+To update later (third-party marketplaces do not update on their own):
+
+```
+claude plugin marketplace update tollgate
+claude plugin update tollgate@tollgate
+```
+
+The plugin also adds the `/tollgate:token-setup` skill: a step-by-step token-saving setup for Claude Code on Windows that uses the stats below to check its own results.
 
 <details>
 <summary>Manual install, without the plugin system</summary>
@@ -64,7 +74,7 @@ Copy `hooks/*.py` to `~/.claude/hooks/` and merge this into `~/.claude/settings.
 }
 ```
 
-Use one install method, not both, or every hook runs twice.
+Use one install method, not both, or every hook runs twice. To update a manual install, copy the two files again.
 </details>
 
 ## How a delegated task flows
@@ -77,7 +87,7 @@ Use one install method, not both, or every hook runs twice.
 
 ## Configure
 
-**Your own routing rules.** Create `~/.claude/tollgate-rules.md`. Its text replaces the built-in rules on every prompt. Keep it short: it is added to every prompt you send.
+**Your own routing rules.** Create `~/.claude/tollgate-rules.md`. Its text replaces the built-in rules. Keep it short: it is added to every prompt the router flags.
 
 **Run Codex without a permission prompt (optional).** Add this to `~/.claude/settings.json`. Sandboxed runs are then pre-approved, in any folder Claude passes with `-C`; the sandbox guard still blocks the bypass flags.
 
@@ -87,13 +97,67 @@ Use one install method, not both, or every hook runs twice.
 
 **Usage log.** Each Codex run adds a line (time, foreground or background, folder) to `~/.claude/hooks/codex-usage.log`. No prompt text is stored.
 
+## Stats
+
+The hooks append one JSON line per event to `~/.claude/tollgate-stats.jsonl`: time, the first 8 characters of the session id, the event and a number. No prompt text and no file paths. The file rolls over at 1MB.
+
+```
+python ~/.claude/hooks/token-guard.py stats
+```
+
+With the plugin install, ask Claude for "Tollgate stats": the `token-setup` skill knows where the script is.
+
+Example layout, with made-up numbers:
+
+```
+Tollgate stats, 2026-12-14 to 2026-12-21, 23 sessions
+
+Baseline: input tokens of each session's first model call, by week (Monday date)
+  2026-12-14  sessions  14  median    98,400  min    61,200  max   104,100
+  2026-12-21  sessions   9  median    91,700  min    58,900  max    96,300
+
+Context growth per session (baseline to largest context seen at a Stop)
+  sessions 23  median start 93,100  median peak 148,200  largest peak 311,500
+
+Read guard: 6 full reads of files over 100KB denied
+Router: 212 prompts, 31 flagged Codex-able, 12 followed by a Codex run; 15 Codex runs in total
+Auto-cleanup: off, threshold 160,000 tokens, 0 triggers
+
+Pointers
+  - Baseline fell 6,700 tokens since the week of 2026-12-14 (weekly medians).
+  - Only 12 of 31 flagged prompts were followed by a Codex run. If the flags are wrong, tighten the router patterns; if they are right, tighten your rules.
+  - 4 sessions grew past 160,000 tokens with auto-cleanup off. Turn it on in ~/.claude/tollgate.json.
+```
+
+Everything in a real report is measured. There is no "tokens saved" figure, because a hook sees what happened, not what would have happened without it. The baseline is the number to watch: it is what your plugins, skills, MCP servers and CLAUDE.md cost before you type anything. It differs between projects, so compare weeks with a similar mix of work.
+
+## Auto-cleanup
+
+Off by default. Create `~/.claude/tollgate.json`:
+
+```json
+{ "auto_cleanup": true, "cleanup_threshold": 160000 }
+```
+
+When a turn ends with the session's context at or above `cleanup_threshold` tokens, the Stop hook has Claude write a handoff file before it stops, and tells you to run `/compact` or start a new session. It does this once per crossing and re-arms only after the context has been below the threshold again. The file is read on every run, so a change applies at the next turn. The [AI Usage Widget](https://github.com/Sdomit/claude-usage-widget) has an on/off switch for it.
+
+What it cannot do: no hook can run `/compact` or clear a conversation. Claude Code's own setting does the real compaction. In `~/.claude/settings.json`:
+
+```json
+{ "autoCompactWindow": 200000 }
+```
+
+That is a token count of at least 100000; Claude Code compacts by itself as the context approaches it. Set it above `cleanup_threshold` so the handoff is written first.
+
 ## Limits
 
 - These hooks are nudges, not a security boundary. They fail open: if a script crashes, the tool call goes ahead. The Read guard does not cover shell reads such as `cat`.
 - The sandbox guard only stops bypass flags written literally in the command.
 - The post-check does not run tests. Running a repo's tests automatically would execute code nobody has reviewed.
 - `codex exec` is detected after `&&`, `;`, `|`, a newline, wrappers such as `timeout`, env assignments or a path. It is not detected with global flags before `exec`, or nested in a quoted string (`bash -c "codex exec ..."`).
-- The Stop check reads the session transcript, which Claude Code writes asynchronously, so the last tool calls of a turn can be missing. It finds subagent transcripts through an undocumented folder layout.
+- The Stop check reads the session transcript, which Claude Code writes asynchronously, so the last tool calls of a turn can be missing, and the logged context size can lag by one model call. It finds subagent transcripts through an undocumented folder layout.
+- Context size comes from the `usage` numbers in the transcript, an undocumented format. If it changes, stats and auto-cleanup stop quietly; the other hooks keep working.
+- Auto-cleanup costs one extra turn, at the point where the context is largest.
 - Each shell command pays for two short Python starts, about 0.15s each on Windows.
 - Developed and used on Windows 11. CI also runs the tests on Linux.
 
