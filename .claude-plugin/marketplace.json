@@ -12,6 +12,12 @@
       "description": "Codex-first routing, a large-file Read guard, a Codex sandbox guard and a post-run change check.",
       "source": "./",
       "category": "productivity"
+    },
+    {
+      "name": "token-optimizer",
+      "description": "Token Optimizer by Alex Greenshpun, bundled at 5.13.87: context, cache and limit monitoring with the desktop status band. PolyForm Noncommercial 1.0.0 plus a small-business permission, not MIT.",
+      "source": "./vendor/token-optimizer",
+      "category": "productivity"
     }
   ]
 }

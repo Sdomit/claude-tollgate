@@ -49,6 +49,26 @@ claude plugin update tollgate@tollgate
 
 The plugin also adds the `/tollgate:token-setup` skill: a step-by-step token-saving setup for Claude Code on Windows that uses the stats below to check its own results.
 
+## Token Optimizer (bundled)
+
+[Token Optimizer](https://github.com/alexgreensh/token-optimizer) by Alex Greenshpun is bundled in `vendor/token-optimizer/` (version 5.13.87) and listed in this marketplace, so the same marketplace installs both:
+
+```
+/plugin install token-optimizer@tollgate
+```
+
+Install it from one marketplace only. If you already have `token-optimizer@alexgreensh-token-optimizer`, uninstall that first, or both copies run their hooks.
+
+It is not MIT. It keeps its own license, PolyForm Noncommercial 1.0.0 plus a small-business permission: see `vendor/token-optimizer/LICENSE` and `vendor/token-optimizer/LICENSE-SMALL-BUSINESS.md`. In short, it allows noncommercial use, and internal business use by organizations with fewer than 5 people and under US$20,000 a month in revenue. Any other use needs a commercial license from its author.
+
+Required Notice: Copyright Alex Greenshpun (https://linkedin.com/in/alexgreensh)
+
+To pull a newer upstream version:
+
+```
+git subtree pull --prefix=vendor/token-optimizer https://github.com/alexgreensh/token-optimizer main --squash
+```
+
 <details>
 <summary>Manual install, without the plugin system</summary>
 
@@ -177,4 +197,4 @@ The tests build throwaway git repos in the temp folder and never call the real `
 
 ## License
 
-MIT
+MIT, for everything except `vendor/token-optimizer/`, which keeps its own license (see Token Optimizer above).
