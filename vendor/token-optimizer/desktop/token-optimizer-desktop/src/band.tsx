@@ -85,12 +85,14 @@ export type Model = {
   savingsRefreshFailed: boolean
   /** Keep warm can run now (the one guard): only then does the row offer it. */
   canWarm: boolean
+  /** Tollgate's auto-cleanup switch in the unfolded row: on, off, or null to hide it (Tollgate not installed). */
+  autoCleanup?: boolean | null
   /** Clawd's pictures, bottom first: the previous pose stays beneath a new one while it fades in. */
   clawd: ClawdLayer[]
 }
 
 export type ClawdLayer = { key: string; source: string; alt: string }
-export type Handlers = { act: (id: ActionId) => void; dashboard: () => void; details: () => void; size: () => void }
+export type Handlers = { act: (id: ActionId) => void; dashboard: () => void; details: () => void; size: () => void; autoCleanup?: () => void }
 
 /** The green savings chip right after the sentence: the shared headline's own words, a press opens the dashboard like `Dashboard ↗` does. */
 function savingsChip(D: Desktop, pill: SavingsPill, t: Tones, on: Handlers) {
@@ -215,6 +217,11 @@ function detailRow(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOptions) 
               <Button key={`row-${a.id}`} label={a.label} onPress={() => on.act(a.id)} />
             ))}
           </Box>
+        ) : (
+          ''
+        )}
+        {typeof m.autoCleanup === 'boolean' && on.autoCleanup ? (
+          <Button key="auto-cleanup" label={`Auto-cleanup: ${m.autoCleanup ? 'on' : 'off'}`} onPress={() => on.autoCleanup?.()} />
         ) : (
           ''
         )}

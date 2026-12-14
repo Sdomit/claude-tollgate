@@ -55,6 +55,7 @@ import { allowsHeadlessFallback, decideArgs, liveMeters, parseDecision, parseHea
 import { moodOf, type ActionId } from '../src/ladder.ts'
 import { envSize, storedSize, type BandSize } from '../src/size.ts'
 import { switchedOff, timeOptions } from '../src/switches.ts'
+import { autoCleanupOn, toggledConfig, tollgateInstalled } from '../src/tollgate.ts'
 import { DEBOUNCE_MS, initialPose, reducePose, type PoseEvent, type PoseState } from '../src/pose.ts'
 import {
   QUALITY_REFRESH_MS,
@@ -86,6 +87,8 @@ let enabled = true
 let animate = true
 /** Hover cards on the marks (TOKEN_OPTIMIZER_STATUS_BAR_CARDS=0 turns them off, #367) and the savings chip (TOKEN_OPTIMIZER_STATUS_BAR_SAVINGS=0 hides it, #370). */
 let hoverCards = true, savingsChip = true
+/** Tollgate's auto-cleanup flag, read when the row opens; null hides the switch (Tollgate not installed, or not read yet). */
+let tollgateAuto: boolean | null = null
 let active = false
 /** Whether the TOKEN_OPTIMIZER_STATUS_BAR switches have been read in this environment. */
 let switchesRead = false
@@ -1045,6 +1048,40 @@ async function toggleDetails($: EngineInterface): Promise<void> {
   await update($, sessionAtom, cur => (cur ? { ...cur, sheetOpen: !cur.sheetOpen } : cur))
   // Savings read when the row opens.
   if (opening) $.clock.after(0, () => void attempt(() => refresh($, { savings: true }), undefined))
+  if (opening) $.clock.after(0, () => void attempt(() => readTollgate($), undefined))
+}
+
+/** Tollgate reads ~/.claude/tollgate.json through Python's expanduser: USERPROFILE on Windows, else HOME. */
+async function tollgatePaths($: EngineInterface): Promise<{ config: string; registry: string } | null> {
+  const home = (await attempt(() => $.env.get('USERPROFILE'), undefined)) || (await attempt(() => $.env.get('HOME'), undefined))
+  if (!home) return null
+  const claude = (await attempt(() => $.env.get('CLAUDE_CONFIG_DIR'), undefined)) || `${home}/.claude`
+  return { config: `${home}/.claude/tollgate.json`, registry: `${claude}/plugins/installed_plugins.json` }
+}
+
+async function readText($: EngineInterface, path: string): Promise<string> {
+  const text = await attempt(() => $.fs.read(path), '')
+  return typeof text === 'string' ? text : ''
+}
+
+async function readTollgate($: EngineInterface): Promise<void> {
+  const p = await tollgatePaths($)
+  tollgateAuto = p && tollgateInstalled(await readText($, p.registry)) ? autoCleanupOn(await readText($, p.config)) : null
+  await attempt(() => update($, frameAtom, n => (n ?? 0) + 1), undefined)
+}
+
+/** The row's Auto-cleanup button: flips Tollgate's flag, keeping the rest of tollgate.json. */
+async function toggleTollgateAuto($: EngineInterface): Promise<void> {
+  const p = await tollgatePaths($)
+  if (!p || tollgateAuto === null) return
+  const text = toggledConfig(await readText($, p.config))
+  const saved = await attempt(async () => {
+    await $.fs.write(p.config, text)
+    return true
+  }, false)
+  if (saved) tollgateAuto = autoCleanupOn(text)
+  else await attempt(async () => { await $.ui.toast('Could not save the auto-cleanup setting.') }, undefined)
+  await attempt(() => update($, frameAtom, n => (n ?? 0) + 1), undefined)
 }
 
 async function act($: EngineInterface, id: ActionId | 'dashboard'): Promise<void> {
@@ -1429,6 +1466,7 @@ export const register: Register = on => {
       savingsComputedAt: s?.savingsComputedAt ?? null,
       savingsRefreshFailed: s?.savingsRefreshFailed ?? false,
       canWarm: canKeepWarm({ ...shownClock, working }, now),
+      autoCleanup: tollgateAuto,
       clawd,
     }
     const handlers: Handlers = {
@@ -1436,6 +1474,7 @@ export const register: Register = on => {
       dashboard: () => void act($, 'dashboard'),
       details: () => void toggleDetails($),
       size: () => void toggleSize($),
+      autoCleanup: () => void toggleTollgateAuto($),
     }
     const D = $.ui.resolve(e)
     const band = bandSize() === 'slim' ? drawSlim(D, model, handlers, timeOpts) : drawBand(D, model, handlers, timeOpts)
