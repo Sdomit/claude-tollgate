@@ -22,13 +22,13 @@ test('the – button slims the band to one line; + brings the full band back', a
   await w.clock.settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'Tollgate')).length).toBeGreaterThan(0)
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('–')
 
   await ui.press({ key: 'size' })
 
   // One line: no title, the row folded, its arrow still there. Clawd at 24 x 19.
-  expect(await ui.find({ type: 'Text', text: 'Token Optimizer' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Tollgate' })).toBeUndefined()
   expect((await ui.find({ key: 'details' }))?.props.label).toBe('▾')
   expect(await ui.find({ key: 'row' })).toBeUndefined()
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('+')
@@ -51,7 +51,7 @@ test('the – button slims the band to one line; + brings the full band back', a
 
   await ui.press({ key: 'size' })
 
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'Tollgate')).length).toBeGreaterThan(0)
   expect(await ui.find({ key: 'details' })).toBeDefined()
   const big = await clawd(ui)
   expect(big?.props.width).toBe(72)
@@ -71,7 +71,7 @@ test('a slim choice survives a new session; a stored one needs no press at all',
   await w.clock.settle()
   const ui2 = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui2.find({ key: 'size' }))?.props.label).toBe('+')
-  expect(await ui2.find({ type: 'Text', text: 'Token Optimizer' })).toBeUndefined()
+  expect(await ui2.find({ type: 'Text', text: 'Tollgate' })).toBeUndefined()
 })
 
 test('a size stored from a previous run draws slim before any press', async ($, on) => {
@@ -80,7 +80,7 @@ test('a size stored from a previous run draws slim before any press', async ($, 
   await w.clock.settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('+')
-  expect(await ui.find({ type: 'Text', text: 'Token Optimizer' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Tollgate' })).toBeUndefined()
 })
 
 test('TOKEN_OPTIMIZER_STATUS_BAR_SIZE is the default when nothing is stored', async ($, on) => {
@@ -97,7 +97,7 @@ test('an env value that is not slim draws the full band', async ($, on) => {
   await w.clock.settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('–')
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'Tollgate')).length).toBeGreaterThan(0)
 })
 
 test('a stored click beats the env default', async ($, on) => {
@@ -106,7 +106,7 @@ test('a stored click beats the env default', async ($, on) => {
   await w.clock.settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('–')
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'Tollgate')).length).toBeGreaterThan(0)
 })
 
 test('a press under an env default writes the other size, which wins next run', async ($, on) => {
@@ -126,7 +126,7 @@ test('a refused write still switches the band; it just does not persist', async 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   await ui.press({ key: 'size' })
   expect((await ui.find({ key: 'size' }))?.props.label).toBe('+')
-  expect(await ui.find({ type: 'Text', text: 'Token Optimizer' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Tollgate' })).toBeUndefined()
   expect(w.store['status-bar-size']).toBeUndefined()
 })
 
@@ -142,7 +142,7 @@ test('the unfolded row opens under the slim line and follows the user across siz
   await ui.press({ key: 'details' })
   expect(await ui.find({ key: 'row' })).toBeDefined()
   expect((await ui.find({ key: 'details' }))?.props.label).toBe('▴')
-  expect(await ui.find({ type: 'Text', text: 'Token Optimizer' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Tollgate' })).toBeUndefined()
 
   // Back to full: still open. Slim again: still open.
   await ui.press({ key: 'size' })

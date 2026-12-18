@@ -23,7 +23,7 @@ async function passesOn(mounting: Promise<unknown>): Promise<boolean> {
   try {
     const ui = await mounting as { findAll: (q: { type: string; text: string }) => Promise<unknown[]> }
     // Newer engines return an empty surface for a pass-on instead of rejecting.
-    return (await ui.findAll({ type: 'Text', text: 'Token Optimizer' })).length === 0
+    return (await ui.findAll({ type: 'Text', text: 'Tollgate' })).length === 0
   } catch {
     return true
   }
@@ -37,7 +37,7 @@ test('desktop draws Clawd, "Token Optimizer", the sentence and five marks', asyn
 
   const svgs = await ui.findAll({ type: 'Svg' })
   expect(svgs.some(s => String(s.props.alt).startsWith('Clawd: ') && s.props.isInteractive !== true)).toBe(true)
-  expect((await exactly(ui, 'Token Optimizer')).length).toBeGreaterThan(0)
+  expect((await exactly(ui, 'Tollgate')).length).toBeGreaterThan(0)
   expect((await exactly(ui, 'All clear.')).length).toBeGreaterThan(0)
 
   for (const id of ['quality', 'context', 'cache', 'fiveHour', 'week']) {

@@ -219,6 +219,7 @@ def test_stats():
             os.remove(p)
     report = lambda: hook([GUARD, "stats"], {})
     assert report()[0] == 0 and "No stats yet" in report()[1]
+    assert json.loads(hook([GUARD, "stats", "--json"], {})[1]) == {"events": 0}
 
     sid = {"session_id": "stat0001-rest-of-the-id"}
     big = os.path.join(BASE, "stats-big.log")
@@ -242,6 +243,10 @@ def test_stats():
     assert "median    60,000" in text and "median peak 90,000" in text, text
     assert "3 prompts, 2 flagged Codex-able, 1 followed by a Codex run" in text and "1 full reads" in text, text
     assert "One week of baselines" in text and "saved" not in text.lower()
+    r = json.loads(hook([GUARD, "stats", "--json"], {})[1])
+    assert (r["prompts"], r["flagged"], r["flagged_followed"], r["codex_runs"], r["read_denials"]) == (3, 2, 1, 1, 1), r
+    assert r["flagged_not_followed"] == [{"s": "stat0001", "t": events[2]["t"]}] and r["codex_after_unflagged"] == [], r
+    assert r["growth"]["median_peak"] == 90000 and r["pointers"] and "regex" not in json.dumps(r), r
 
     os.remove(log)
     os.makedirs(log)  # the log cannot be written: every hook still does its job

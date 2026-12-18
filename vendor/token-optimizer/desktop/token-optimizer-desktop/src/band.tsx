@@ -271,7 +271,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
         <Box flexDirection="column" flexGrow={1} flexShrink={1} rowGap={1}>
           <Box flexDirection="row" alignItems="center" justifyContent="space-between" columnGap={2}>
             <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} rowGap={1} flexShrink={1}>
-              <Text bold>Token Optimizer</Text>
+              <Text bold>Tollgate</Text>
               {icon(D, say.icon, toneColor(say.tone, t))}
               <Text wrap="wrap">{runsOf(D, say.runs, t)}</Text>
               {pill !== null ? savingsChip(D, pill, t, on) : ''}

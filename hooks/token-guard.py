@@ -420,13 +420,14 @@ def stop_check(data):
         out({**res, "systemMessage": " ".join(notes)})
 
 
-def stats():
-    """Report for a human: measured numbers only. A hook cannot measure tokens saved, so none are claimed."""
+def stats(as_json=False):
+    """Measured numbers only, as text or (--json) for the weekly review. A hook cannot measure tokens saved, so
+    none are claimed."""
     import datetime
     import statistics
     events = load_events()
     if not events:
-        print(f"No stats yet. The hooks fill {STATS} as you work.")
+        print(json.dumps({"events": 0}) if as_json else f"No stats yet. The hooks fill {STATS} as you work.")
         return
     med = lambda xs: int(statistics.median(xs))
     num = lambda e: e["n"] if type(e.get("n")) is int else 0
@@ -434,7 +435,6 @@ def stats():
     for e in events:
         kinds.setdefault(e.get("e"), []).append(e)
         sessions.setdefault(e.get("s"), []).append(e)
-    print(f"Tollgate stats, {events[0]['t'][:10]} to {events[-1]['t'][:10]}, {len(sessions)} sessions")
 
     weeks = {}
     for e in kinds.get("base", []):
@@ -443,14 +443,9 @@ def stats():
         except ValueError:
             continue
         weeks.setdefault((day - datetime.timedelta(days=day.weekday())).isoformat(), []).append(num(e))
-    print("\nBaseline: input tokens of each session's first model call, by week (Monday date)")
-    for w in sorted(weeks):
-        v = weeks[w]
-        print(f"  {w}  sessions {len(v):>3}  median {med(v):>9,}  min {min(v):>9,}  max {max(v):>9,}")
-    if not weeks:
-        print("  none yet: a baseline is logged at the first Stop of a session")
 
-    peaks, growth, flagged, followed = [], [], 0, 0
+    # Prompts are not logged, only session prefix and time: the review looks the text up in the transcripts.
+    peaks, growth, flagged, followed, missed, unflagged = [], [], 0, 0, [], []
     for evs in sessions.values():
         stops = [num(e) for e in evs if e.get("e") == "stop"]
         base = next((num(e) for e in evs if e.get("e") == "base"), 0)
@@ -458,27 +453,39 @@ def stats():
             peaks.append(max(stops))
             if base:
                 growth.append((base, max(stops)))
-        pending = False
+        pending = last = None
         for e in evs:  # a flag counts as followed when a Codex run comes before the session's next prompt
             if e.get("e") == "prompt":
-                pending = e.get("flag") is True
-                flagged += pending
-            elif e.get("e") == "codex" and pending:
-                followed, pending = followed + 1, False
-    print("\nContext growth per session (baseline to largest context seen at a Stop)")
-    if growth:
-        print(f"  sessions {len(growth)}  median start {med([b for b, _ in growth]):,}  median peak "
-              f"{med([p for _, p in growth]):,}  largest peak {max(peaks):,}")
-    else:
-        print("  none yet")
-    denials = len(kinds.get("deny", []))
+                if pending:
+                    missed.append(pending)
+                last = {"s": e.get("s"), "t": e.get("t")}
+                pending = last if e.get("flag") is True else None
+                flagged += pending is not None
+            elif e.get("e") == "codex" and last:
+                if pending:
+                    followed += 1
+                else:
+                    unflagged.append(last)
+                pending = last = None
+        if pending:
+            missed.append(pending)
+
     cfg = config()
     thr = threshold(cfg)
-    print(f"\nRead guard: {denials} full reads of files over 100KB denied")
-    print(f"Router: {len(kinds.get('prompt', []))} prompts, {flagged} flagged Codex-able, {followed} followed by a "
-          f"Codex run; {len(kinds.get('codex', []))} Codex runs in total")
-    print(f"Auto-cleanup: {'on' if cfg.get('auto_cleanup') is True else 'off'}, threshold {thr:,} tokens, "
-          f"{len(kinds.get('cleanup', []))} triggers")
+    r = {
+        "from": events[0]["t"][:10], "to": events[-1]["t"][:10], "sessions": len(sessions),
+        "baseline_by_week": {w: {"sessions": len(v), "median": med(v), "min": min(v), "max": max(v)}
+                             for w, v in sorted(weeks.items())},
+        "growth": {"sessions": len(growth), "median_start": med([b for b, _ in growth]),
+                   "median_peak": med([p for _, p in growth]), "largest_peak": max(peaks)} if growth else None,
+        "sessions_over_threshold": sum(p >= thr for p in peaks),
+        "read_denials": len(kinds.get("deny", [])),
+        "prompts": len(kinds.get("prompt", [])), "flagged": flagged, "flagged_followed": followed,
+        "codex_runs": len(kinds.get("codex", [])),
+        "flagged_not_followed": missed, "codex_after_unflagged": unflagged,
+        "auto_cleanup": cfg.get("auto_cleanup") is True, "cleanup_threshold": thr,
+        "cleanup_triggers": len(kinds.get("cleanup", [])),
+    }
 
     tips, order = [], sorted(weeks)
     if len(order) > 1:
@@ -494,10 +501,33 @@ def stats():
     if flagged >= 5 and followed * 2 < flagged:
         tips.append(f"Only {followed} of {flagged} flagged prompts were followed by a Codex run. If the flags are "
                     "wrong, tighten the router patterns; if they are right, tighten your rules.")
-    over = sum(p >= thr for p in peaks)
-    if over and cfg.get("auto_cleanup") is not True:
+    over = r["sessions_over_threshold"]
+    if over and not r["auto_cleanup"]:
         tips.append(f"{over} session{'s'[:over != 1]} grew past {thr:,} tokens with auto-cleanup off. Turn it on in "
                     f"{CONFIG}.")
+    r["pointers"] = tips
+    if as_json:
+        print(json.dumps(r, indent=1))
+        return
+
+    print(f"Tollgate stats, {r['from']} to {r['to']}, {r['sessions']} sessions")
+    print("\nBaseline: input tokens of each session's first model call, by week (Monday date)")
+    for w, b in r["baseline_by_week"].items():
+        print(f"  {w}  sessions {b['sessions']:>3}  median {b['median']:>9,}  min {b['min']:>9,}  max {b['max']:>9,}")
+    if not weeks:
+        print("  none yet: a baseline is logged at the first Stop of a session")
+    print("\nContext growth per session (baseline to largest context seen at a Stop)")
+    g = r["growth"]
+    if g:
+        print(f"  sessions {g['sessions']}  median start {g['median_start']:,}  median peak {g['median_peak']:,}  "
+              f"largest peak {g['largest_peak']:,}")
+    else:
+        print("  none yet")
+    print(f"\nRead guard: {r['read_denials']} full reads of files over 100KB denied")
+    print(f"Router: {r['prompts']} prompts, {flagged} flagged Codex-able, {followed} followed by a "
+          f"Codex run; {r['codex_runs']} Codex runs in total")
+    print(f"Auto-cleanup: {'on' if r['auto_cleanup'] else 'off'}, threshold {thr:,} tokens, "
+          f"{r['cleanup_triggers']} triggers")
     print("\nPointers")
     for tip in tips or ["Nothing to change yet."]:
         print("  - " + tip)
@@ -508,10 +538,10 @@ MODES = {"read": read_cap, "pre": codex_pre, "codex": codex_check, "stop": stop_
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "stats":  # run by hand, reads no stdin
-        sys.exit(stats())
+        sys.exit(stats("--json" in sys.argv[2:]))
     handler = MODES.get(mode)
     if not handler:
-        sys.exit("usage: token-guard.py " + "|".join(MODES) + "|stats")
+        sys.exit("usage: token-guard.py " + "|".join(MODES) + "|stats [--json]")
     try:
         payload = json.load(sys.stdin.buffer)  # bytes: Windows would decode piped text as cp1252
     except ValueError:

@@ -15,7 +15,7 @@
     },
     {
       "name": "token-optimizer",
-      "description": "Token Optimizer by Alex Greenshpun, bundled at 5.13.87: context, cache and limit monitoring with the desktop status band. PolyForm Noncommercial 1.0.0 plus a small-business permission, not MIT.",
+      "description": "Token Optimizer by Alex Greenshpun, based on 5.13.87 and shown as Tollgate in the bar and dashboard: context, cache and limit monitoring with the desktop status band. PolyForm Noncommercial 1.0.0 plus a small-business permission, not MIT.",
       "source": "./vendor/token-optimizer",
       "category": "productivity"
     }
