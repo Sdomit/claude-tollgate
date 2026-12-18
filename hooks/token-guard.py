@@ -426,8 +426,8 @@ def stats(as_json=False):
     import datetime
     import statistics
     events = load_events()
-    if not events:
-        print(json.dumps({"events": 0}) if as_json else f"No stats yet. The hooks fill {STATS} as you work.")
+    if not events and not as_json:
+        print(f"No stats yet. The hooks fill {STATS} as you work.")
         return
     med = lambda xs: int(statistics.median(xs))
     num = lambda e: e["n"] if type(e.get("n")) is int else 0
@@ -454,26 +454,28 @@ def stats(as_json=False):
             if base:
                 growth.append((base, max(stops)))
         pending = last = None
-        for e in evs:  # a flag counts as followed when a Codex run comes before the session's next prompt
-            if e.get("e") == "prompt":
+        for e in evs:  # a flag counts as followed when a Codex run comes before its turn ends
+            kind = e.get("e")
+            if kind in ("prompt", "slash", "stop"):  # each ends the turn before it; a turn still running is left out
                 if pending:
                     missed.append(pending)
-                last = {"s": e.get("s"), "t": e.get("t")}
+                pending = None
+            if kind in ("prompt", "slash"):
+                last = {"s": e.get("s"), "t": e.get("t")} if kind == "prompt" else None
                 pending = last if e.get("flag") is True else None
                 flagged += pending is not None
-            elif e.get("e") == "codex" and last:
+            elif kind == "codex" and last:
                 if pending:
                     followed += 1
                 else:
                     unflagged.append(last)
                 pending = last = None
-        if pending:
-            missed.append(pending)
 
     cfg = config()
     thr = threshold(cfg)
     r = {
-        "from": events[0]["t"][:10], "to": events[-1]["t"][:10], "sessions": len(sessions),
+        "events": len(events), "from": events[0]["t"][:10] if events else None,
+        "to": events[-1]["t"][:10] if events else None, "sessions": len(sessions),
         "baseline_by_week": {w: {"sessions": len(v), "median": med(v), "min": min(v), "max": max(v)}
                              for w, v in sorted(weeks.items())},
         "growth": {"sessions": len(growth), "median_start": med([b for b, _ in growth]),
