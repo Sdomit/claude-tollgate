@@ -38,7 +38,7 @@ In Claude Code:
 /plugin install tollgate@tollgate
 ```
 
-Start a new session. That is all.
+This also installs and turns on the bundled Token Optimizer (below), which `tollgate` declares as a dependency. Start a new session. That is all.
 
 To update later (third-party marketplaces do not update on their own):
 
@@ -51,11 +51,13 @@ The plugin also adds the `/tollgate:token-setup` skill: a step-by-step token-sav
 
 ## Token Optimizer (bundled)
 
-[Token Optimizer](https://github.com/alexgreensh/token-optimizer) by Alex Greenshpun is bundled in `vendor/token-optimizer/` (version 5.13.87) and listed in this marketplace, so the same marketplace installs both:
+[Token Optimizer](https://github.com/alexgreensh/token-optimizer) by Alex Greenshpun is bundled in `vendor/token-optimizer/` (based on version 5.13.87) as Tollgate's monitoring and interface: the bar above the message box and the dashboard. Both show the name Tollgate. Installing `tollgate@tollgate` installs it as `token-optimizer@tollgate`; to install it alone:
 
 ```
 /plugin install token-optimizer@tollgate
 ```
+
+Claude Code refreshes an installed plugin only when its version string changes. After any change under `vendor/token-optimizer/`, raise the patch number in `vendor/token-optimizer/.claude-plugin/plugin.json` (Tollgate's copy is 5.13.88); after a subtree pull, keep whichever version is higher and raise it if they are equal.
 
 Install it from one marketplace only. If you already have `token-optimizer@alexgreensh-token-optimizer`, uninstall that first, or both copies run their hooks.
 
@@ -126,6 +128,10 @@ python ~/.claude/hooks/token-guard.py stats
 ```
 
 With the plugin install, ask Claude for "Tollgate stats": the `token-setup` skill knows where the script is.
+
+`stats --json` prints the same numbers as one JSON object for a scheduled review, plus the session prefix and time of each flagged prompt that no Codex run followed and of each unflagged prompt that one did. The review looks the prompt text up in the local transcripts, so the log still holds no prompt text.
+
+**Weekly review.** A scheduled Claude task can run `stats --json` and Token Optimizer's `measure.py quick` once a week, compare them with the previous week's report and write a new one to `~/.claude/tollgate-reports/`, with proposed changes. It proposes only: code changes still go through a pull request.
 
 Example layout, with made-up numbers:
 

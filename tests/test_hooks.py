@@ -219,6 +219,8 @@ def test_stats():
             os.remove(p)
     report = lambda: hook([GUARD, "stats"], {})
     assert report()[0] == 0 and "No stats yet" in report()[1]
+    empty = json.loads(hook([GUARD, "stats", "--json"], {})[1])
+    assert (empty["events"], empty["prompts"], empty["growth"], empty["pointers"]) == (0, 0, None, []), empty
 
     sid = {"session_id": "stat0001-rest-of-the-id"}
     big = os.path.join(BASE, "stats-big.log")
@@ -228,20 +230,34 @@ def test_stats():
     guard("codex", {**sid, "cwd": BASE, "tool_name": "Bash", "tool_input": {"command": 'codex exec "x"'}})
     hook([ROUTER], {**sid, "prompt": "implement a retry decorator for the downloader"})
     hook([ROUTER], {**sid, "prompt": "hello"})
+    guard("codex", {**sid, "cwd": BASE, "tool_name": "Bash", "tool_input": {"command": 'codex exec "y"'}})
     assert "deny" in guard("read", {**sid, "tool_input": {"file_path": big}})
     for i, n in enumerate((60000, 90000)):
         assert guard("stop", {**sid, "transcript_path": transcript(f"stats{i}", [user("go"), reply(60000), reply(n)])}) == ""
     with open(log, encoding="utf-8") as f:
         events = [json.loads(line) for line in f]
-    assert [e["e"] for e in events] == ["prompt", "codex", "prompt", "prompt", "deny", "base", "stop", "stop"]
+    assert [e["e"] for e in events] == ["prompt", "codex", "prompt", "prompt", "codex", "deny", "base", "stop", "stop"]
     assert {e["s"] for e in events} == {"stat0001"} and "regex" not in json.dumps(events), "no prompt text in the log"
-    assert [e["n"] for e in events[5:]] == [60000, 60000, 90000]
+    assert [e["n"] for e in events[6:]] == [60000, 60000, 90000]
 
     rc, text, err = report()
     assert rc == 0 and err == "", err
     assert "median    60,000" in text and "median peak 90,000" in text, text
     assert "3 prompts, 2 flagged Codex-able, 1 followed by a Codex run" in text and "1 full reads" in text, text
     assert "One week of baselines" in text and "saved" not in text.lower()
+    r = json.loads(hook([GUARD, "stats", "--json"], {})[1])
+    assert (r["prompts"], r["flagged"], r["flagged_followed"], r["codex_runs"], r["read_denials"]) == (3, 2, 1, 2, 1), r
+    assert r["flagged_not_followed"] == [{"s": "stat0001", "t": events[2]["t"]}], r
+    assert r["codex_after_unflagged"] == [{"s": "stat0001", "t": events[3]["t"]}], r
+    assert r["pointers"][0].startswith("One week of baselines so far (median 60,000)"), r
+    assert r["growth"]["median_peak"] == 90000 and "regex" not in json.dumps(r) and set(empty) == set(r), r
+
+    hook([ROUTER], {**sid, "prompt": "write a regex parser"})  # a turn still running is not a miss
+    assert json.loads(hook([GUARD, "stats", "--json"], {})[1])["flagged_not_followed"] == r["flagged_not_followed"]
+    hook([ROUTER], {**sid, "prompt": "/compact"})  # a slash command ends that turn
+    guard("codex", {**sid, "cwd": BASE, "tool_name": "Bash", "tool_input": {"command": 'codex exec "z"'}})
+    r2 = json.loads(hook([GUARD, "stats", "--json"], {})[1])
+    assert (r2["flagged_followed"], len(r2["flagged_not_followed"]), len(r2["codex_after_unflagged"])) == (1, 2, 1), r2
 
     os.remove(log)
     os.makedirs(log)  # the log cannot be written: every hook still does its job

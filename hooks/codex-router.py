@@ -65,11 +65,12 @@ def main():
         data = {}
     prompt = data.get("prompt") if isinstance(data, dict) else ""
     prompt = prompt.strip() if isinstance(prompt, str) else ""
+    sid = data.get("session_id") if isinstance(data, dict) else ""
     if prompt.startswith("/"):
+        log({"s": str(sid or "")[:8], "e": "slash"})  # only a turn boundary for stats
         return
 
     flagged = codexable(prompt)
-    sid = data.get("session_id") if isinstance(data, dict) else ""
     log({"s": str(sid or "")[:8], "e": "prompt", "flag": flagged})
     ctx = REMINDER
     if flagged:
