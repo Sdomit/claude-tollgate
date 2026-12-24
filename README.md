@@ -121,7 +121,7 @@ Use one install method, not both, or every hook runs twice. To update a manual i
 
 ## Stats
 
-The hooks append one JSON line per event to `~/.claude/tollgate-stats.jsonl`: time, the first 8 characters of the session id, the event and a number. No prompt text and no file paths. The file rolls over at 1MB.
+The hooks append one JSON line per event to `~/.claude/tollgate-stats.jsonl`: time, the first 8 characters of the session id, the event and a number. No prompt text and no file paths. The file rolls over at 1MB. Messages the app sends as a prompt (subagent reports, task and CI notices, compaction summaries) are logged as `auto` events: the router adds nothing to them and they do not count as prompts.
 
 ```
 python ~/.claude/hooks/token-guard.py stats

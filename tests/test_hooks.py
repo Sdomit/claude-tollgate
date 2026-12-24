@@ -197,6 +197,12 @@ def test_router():
     ctx = lambda prompt: hook([ROUTER], {"prompt": prompt})[1]
     assert "CODEX-ABLE" in ctx("write a regex parser") and "ROUTER RULES" in ctx("write a regex parser")
     assert ctx("/model") == ""
+    for auto in ("Another Claude session sent a message: <agent-message from=\"a1\"> fix the tests in parser.py",
+                 "<task-notification> <task-id>b1</task-id> write tests </task-notification>",
+                 "[SYSTEM NOTIFICATION - NOT USER INPUT] fix the bug in main.py",
+                 "This session is being continued from a previous conversation. implement the parser"):
+        assert ctx(auto) == "", auto
+    assert "CODEX-ABLE" in ctx("<b>write a regex parser</b>")  # a typed prompt that starts with markup still counts
     with open(os.path.join(HOME, ".claude", "tollgate-rules.md"), "w", encoding="utf-8") as f:
         f.write("MY RULES")
     assert "MY RULES" in ctx("write a regex parser") and "ROUTER RULES" not in ctx("write a regex parser")
@@ -258,6 +264,9 @@ def test_stats():
     guard("codex", {**sid, "cwd": BASE, "tool_name": "Bash", "tool_input": {"command": 'codex exec "z"'}})
     r2 = json.loads(hook([GUARD, "stats", "--json"], {})[1])
     assert (r2["flagged_followed"], len(r2["flagged_not_followed"]), len(r2["codex_after_unflagged"])) == (1, 2, 1), r2
+    hook([ROUTER], {**sid, "prompt": "<task-notification> fix the bug in main.py </task-notification>"})
+    r3 = json.loads(hook([GUARD, "stats", "--json"], {})[1])
+    assert (r3["automated_messages"], r3["prompts"], r3["flagged"]) == (1, r2["prompts"], r2["flagged"]), r3
 
     os.remove(log)
     os.makedirs(log)  # the log cannot be written: every hook still does its job

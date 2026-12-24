@@ -483,7 +483,7 @@ def stats(as_json=False):
         "sessions_over_threshold": sum(p >= thr for p in peaks),
         "read_denials": len(kinds.get("deny", [])),
         "prompts": len(kinds.get("prompt", [])), "flagged": flagged, "flagged_followed": followed,
-        "codex_runs": len(kinds.get("codex", [])),
+        "codex_runs": len(kinds.get("codex", [])), "automated_messages": len(kinds.get("auto", [])),
         "flagged_not_followed": missed, "codex_after_unflagged": unflagged,
         "auto_cleanup": cfg.get("auto_cleanup") is True, "cleanup_threshold": thr,
         "cleanup_triggers": len(kinds.get("cleanup", [])),
@@ -527,7 +527,7 @@ def stats(as_json=False):
         print("  none yet")
     print(f"\nRead guard: {r['read_denials']} full reads of files over 100KB denied")
     print(f"Router: {r['prompts']} prompts, {flagged} flagged Codex-able, {followed} followed by a "
-          f"Codex run; {r['codex_runs']} Codex runs in total")
+          f"Codex run; {r['codex_runs']} Codex runs in total; {r['automated_messages']} automated messages skipped")
     print(f"Auto-cleanup: {'on' if r['auto_cleanup'] else 'off'}, threshold {thr:,} tokens, "
           f"{r['cleanup_triggers']} triggers")
     print("\nPointers")

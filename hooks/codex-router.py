@@ -24,6 +24,13 @@ CLAUDE_ONLY = re.compile(
     r"artifacts?|browser|blender|unreal|ue5?|claude)\b",
     re.I,
 )
+# Messages the app sends as a prompt: subagent reports, task and CI notices, compaction summaries. They are not
+# typed by the user, so they get no context and are not counted as prompts.
+AUTOMATED = re.compile(
+    r"^(?:Another Claude session sent a message|<(?:task-notification|agent-message|ci-monitor-event|"
+    r"side-sessions-event|system-reminder)\b|\[SYSTEM NOTIFICATION|This session is being continued from a previous "
+    r"conversation|Base directory for this skill:)"
+)
 
 STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
 # Sent with every prompt that is not flagged; the full rules cost about ten times as much.
@@ -68,6 +75,9 @@ def main():
     sid = data.get("session_id") if isinstance(data, dict) else ""
     if prompt.startswith("/"):
         log({"s": str(sid or "")[:8], "e": "slash"})  # only a turn boundary for stats
+        return
+    if AUTOMATED.match(prompt):
+        log({"s": str(sid or "")[:8], "e": "auto"})
         return
 
     flagged = codexable(prompt)
