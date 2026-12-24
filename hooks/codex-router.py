@@ -24,6 +24,13 @@ CLAUDE_ONLY = re.compile(
     r"artifacts?|browser|blender|unreal|ue5?|claude)\b",
     re.I,
 )
+# Messages the app sends as a prompt: subagent reports, task and CI notices, slash-command output, compaction
+# summaries. They are not typed by the user, so they get no context and are not counted as prompts.
+AUTOMATED = ("Another Claude session sent a message", "<task-notification", "<agent-message", "<ci-monitor-event",
+             "<side-sessions-event", "<local-command", "<command-name", "<command-message", "[SYSTEM NOTIFICATION",
+             "This session is being continued from a previous conversation", "Base directory for this skill:")
+# Reminder blocks the app may put before a message; what follows them decides what the message is.
+REMINDERS = re.compile(r"^(?:\s*<system-reminder>.*?</system-reminder>)+", re.S)
 
 STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
 # Sent with every prompt that is not flagged; the full rules cost about ten times as much.
@@ -69,8 +76,12 @@ def main():
     if prompt.startswith("/"):
         log({"s": str(sid or "")[:8], "e": "slash"})  # only a turn boundary for stats
         return
+    typed = REMINDERS.sub("", prompt).strip()
+    if (prompt and not typed) or typed.startswith(AUTOMATED):  # an empty prompt (an image alone) is typed
+        log({"s": str(sid or "")[:8], "e": "auto"})
+        return
 
-    flagged = codexable(prompt)
+    flagged = codexable(typed)
     log({"s": str(sid or "")[:8], "e": "prompt", "flag": flagged})
     ctx = REMINDER
     if flagged:

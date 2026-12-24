@@ -1,6 +1,6 @@
 {
   "name": "tollgate",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "dependencies": ["token-optimizer"],
   "description": "Routes coding work from Claude Code to Codex and blocks the common ways a session wastes tokens.",
   "author": {

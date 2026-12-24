@@ -27,7 +27,9 @@ _EXE = r"(?:\"[^\"\n]*[\\/]|'[^'\n]*[\\/]|[^\s\"';&|()]*[\\/]|[\"'])?codex(?:\.(
 CODEX_AT = re.compile(r"\s*" + _PREFIX + _EXE, re.I)
 DANGER = re.compile(r"--dangerously-[\w-]+|--yolo\b|danger-full-access", re.I)
 ARG = r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
-INJECTED = ("<task-notification", "<system-reminder", "<local-command", "<command-name", "<command-message")
+INJECTED = ("<task-notification", "<system-reminder", "<local-command", "<command-name", "<command-message",
+            "<agent-message", "<ci-monitor-event", "<side-sessions-event", "Another Claude session sent a message",
+            "[SYSTEM NOTIFICATION")
 
 
 def out(obj):
@@ -445,6 +447,11 @@ def stats(as_json=False):
         weeks.setdefault((day - datetime.timedelta(days=day.weekday())).isoformat(), []).append(num(e))
 
     # Prompts are not logged, only session prefix and time: the review looks the text up in the transcripts.
+    # Before the first `auto` event (Tollgate 1.2.1) automated messages were logged as prompts, so router
+    # numbers start there.
+    first = next((i for i, e in enumerate(events) if e.get("e") == "auto"), None)
+    since = events[first]["t"] if first is not None else None
+    legacy = {id(e) for e in events[:first or 0] if e.get("e") == "prompt"}  # log order, not times: seconds can tie
     peaks, growth, flagged, followed, missed, unflagged = [], [], 0, 0, [], []
     for evs in sessions.values():
         stops = [num(e) for e in evs if e.get("e") == "stop"]
@@ -456,11 +463,13 @@ def stats(as_json=False):
         pending = last = None
         for e in evs:  # a flag counts as followed when a Codex run comes before its turn ends
             kind = e.get("e")
-            if kind in ("prompt", "slash", "stop"):  # each ends the turn before it; a turn still running is left out
+            if id(e) in legacy:
+                continue
+            if kind in ("prompt", "slash", "auto", "stop"):  # each ends the turn before it; a running turn is left out
                 if pending:
                     missed.append(pending)
                 pending = None
-            if kind in ("prompt", "slash"):
+            if kind in ("prompt", "slash", "auto"):
                 last = {"s": e.get("s"), "t": e.get("t")} if kind == "prompt" else None
                 pending = last if e.get("flag") is True else None
                 flagged += pending is not None
@@ -482,8 +491,10 @@ def stats(as_json=False):
                    "median_peak": med([p for _, p in growth]), "largest_peak": max(peaks)} if growth else None,
         "sessions_over_threshold": sum(p >= thr for p in peaks),
         "read_denials": len(kinds.get("deny", [])),
-        "prompts": len(kinds.get("prompt", [])), "flagged": flagged, "flagged_followed": followed,
-        "codex_runs": len(kinds.get("codex", [])),
+        "router_since": since,
+        "prompts": len(kinds.get("prompt", [])) - len(legacy),
+        "flagged": flagged, "flagged_followed": followed,
+        "codex_runs": len(kinds.get("codex", [])), "automated_messages": len(kinds.get("auto", [])),
         "flagged_not_followed": missed, "codex_after_unflagged": unflagged,
         "auto_cleanup": cfg.get("auto_cleanup") is True, "cleanup_threshold": thr,
         "cleanup_triggers": len(kinds.get("cleanup", [])),
@@ -526,8 +537,8 @@ def stats(as_json=False):
     else:
         print("  none yet")
     print(f"\nRead guard: {r['read_denials']} full reads of files over 100KB denied")
-    print(f"Router: {r['prompts']} prompts, {flagged} flagged Codex-able, {followed} followed by a "
-          f"Codex run; {r['codex_runs']} Codex runs in total")
+    print(f"Router{' since ' + since if since else ''}: {r['prompts']} prompts, {flagged} flagged Codex-able, {followed} followed by a "
+          f"Codex run; {r['codex_runs']} Codex runs in total; {r['automated_messages']} automated messages skipped")
     print(f"Auto-cleanup: {'on' if r['auto_cleanup'] else 'off'}, threshold {thr:,} tokens, "
           f"{r['cleanup_triggers']} triggers")
     print("\nPointers")
