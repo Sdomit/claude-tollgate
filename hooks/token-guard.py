@@ -485,14 +485,20 @@ def stats(as_json=False):
     cfg = config()
     thr = threshold(cfg)
     prompts = kinds.get("prompt", [])
-    hub_s = {e.get("s") for e in prompts if e.get("hub") is True}
-    task_s = {e.get("s") for e in prompts if e.get("task") is True}
+    # The hub is the configured session, so its numbers need no marker that a rollover could drop; the
+    # sessions marked as a hub before it are left out of "other sessions".
+    hub_id = cfg.get("hub_session")
+    hub = hub_id[:8] if isinstance(hub_id, str) and hub_id else None
+    past_hubs = {e.get("s") for e in prompts if e.get("hub") is True}
+    opening = {}
+    for e in prompts:
+        opening.setdefault(e.get("s"), e)
+    task_s = {s for s, e in opening.items() if e.get("task") is True}  # a task session opens with its brief
 
     def median_peak(ss):
         xs = [peak[s] for s in ss if s in peak]
         return med(xs) if xs else None
 
-    hub_id = cfg.get("hub_session")
     r = {
         "events": len(events), "from": events[0]["t"][:10] if events else None,
         "to": events[-1]["t"][:10] if events else None, "sessions": len(sessions),
@@ -509,11 +515,11 @@ def stats(as_json=False):
         "flagged_not_followed": missed, "codex_after_unflagged": unflagged,
         "auto_cleanup": cfg.get("auto_cleanup") is True, "cleanup_threshold": thr,
         "cleanup_triggers": len(kinds.get("cleanup", [])),
-        "hub": {"session": hub_id[:8] if isinstance(hub_id, str) and hub_id else None,
-                "prompts": sum(e.get("hub") is True for e in prompts),
-                "peak": max((peak[s] for s in hub_s if s in peak), default=None),
+        "hub": {"session": hub,
+                "prompts": sum(e.get("hub") is True and e.get("s") == hub for e in prompts) if hub else 0,
+                "peak": peak.get(hub) if hub else None,
                 "task_sessions": len(task_s), "task_median_peak": median_peak(task_s),
-                "other_median_peak": median_peak(set(peak) - hub_s - task_s)},
+                "other_median_peak": median_peak(set(peak) - past_hubs - task_s - {hub})},
     }
 
     tips, order = [], sorted(weeks)
@@ -585,9 +591,14 @@ def set_hub(arg):
         cfg["hub_session"] = sid
     else:
         cfg.pop("hub_session", None)
-    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
-    with open(CONFIG, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+    tmp = CONFIG + ".tmp"  # written whole, then swapped in: an interrupted write leaves the old file
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(tmp, CONFIG)
+    except OSError as err:
+        return f"Not changed: cannot write {CONFIG} ({err})."
     print(f"Hub set to session {sid[:8]}: its typed prompts get the hub reminder." if sid else "Hub off.")
 
 

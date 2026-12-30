@@ -369,6 +369,11 @@ def test_hub():
     assert h == {"session": "hub00001", "prompts": 1, "peak": 200000, "task_sessions": 1,
                  "task_median_peak": 80000, "other_median_peak": 150000}, h
     assert "Hub: hub00001, 1 prompts, peak 200,000; 1 task sessions" in hook([GUARD, "stats"], {})[1]
+    out("othr0001-rest", router.TASK + " a later prompt")  # only a session's first prompt makes it a task session
+    assert hub(env={**no_id, "CLAUDE_CODE_SESSION_ID": "othr0001-rest"}) == 0
+    h = json.loads(hook([GUARD, "stats", "--json"], {})[1])["hub"]
+    assert h == {"session": "othr0001", "prompts": 0, "peak": 150000, "task_sessions": 1,
+                 "task_median_peak": 80000, "other_median_peak": None}, h  # the new hub's own numbers only
 
     assert hub("off") == 0 and json.loads(saved()) == {"auto_cleanup": False, "cleanup_threshold": 340000}
     assert ctx("hub00001-rest", "write a regex parser") != router.HUB
