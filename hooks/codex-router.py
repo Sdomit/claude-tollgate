@@ -33,6 +33,12 @@ AUTOMATED = ("Another Claude session sent a message", "<task-notification", "<ag
 REMINDERS = re.compile(r"^(?:\s*<system-reminder>.*?</system-reminder>)+", re.S)
 
 STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
+CONFIG = os.path.expanduser("~/.claude/tollgate.json")  # "hub_session": the management session's id
+# Sent in the hub instead of REMINDER. Task sessions start with TASK so stats can tell them apart.
+TASK = "Hub task:"
+HUB = ("Tollgate hub: this is the management session. Start each new task the user names as its own linked session "
+       f"with fresh context (a fork copies this conversation), its brief beginning \"{TASK}\". Answer questions and "
+       "quick checks here, and keep these turns short.")
 # Sent with every prompt that is not flagged; the full rules cost about ten times as much.
 REMINDER = ("Tollgate: hand self-contained coding jobs to Codex (`codex exec -s workspace-write`), "
             "never with sandbox-bypass flags.")
@@ -54,6 +60,15 @@ RULES = (
 
 def codexable(prompt):
     return bool(CODE_VERB.search(prompt) and CODE_NOUN.search(prompt) and not CLAUDE_ONLY.search(prompt))
+
+
+def hub():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            h = json.load(f).get("hub_session")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return h if isinstance(h, str) else ""
 
 
 def log(event):
@@ -81,9 +96,15 @@ def main():
         log({"s": str(sid or "")[:8], "e": "auto"})
         return
 
-    flagged = codexable(typed)
-    log({"s": str(sid or "")[:8], "e": "prompt", "flag": flagged})
-    ctx = REMINDER
+    in_hub = bool(sid) and sid == hub()
+    flagged = not in_hub and codexable(typed)
+    event = {"s": str(sid or "")[:8], "e": "prompt", "flag": flagged}
+    if in_hub:
+        event["hub"] = True
+    elif typed.startswith(TASK):
+        event["task"] = True
+    log(event)
+    ctx = HUB if in_hub else REMINDER
     if flagged:
         try:  # your own rules replace the defaults
             with open(os.path.expanduser("~/.claude/tollgate-rules.md"), encoding="utf-8") as f:

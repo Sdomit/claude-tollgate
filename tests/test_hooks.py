@@ -334,6 +334,48 @@ def test_dispatch():
         assert r.returncode == 0 and r.stdout == b"", mode
 
 
+
+def test_hub():
+    cfg, log = os.path.join(HOME, ".claude", "tollgate.json"), os.path.join(HOME, ".claude", "tollgate-stats.jsonl")
+    os.makedirs(os.path.dirname(cfg), exist_ok=True)
+    for p in (log, log + ".1"):
+        if os.path.exists(p):
+            os.remove(p)
+
+    def setup(text):
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def saved():
+        with open(cfg, encoding="utf-8") as f:
+            return f.read()
+
+    no_id = {k: v for k, v in ENV.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    hub = lambda *a, env=no_id: subprocess.run([sys.executable, GUARD, "hub", *a], capture_output=True, env=env).returncode
+    setup('{"auto_cleanup": false, "cleanup_threshold": 340000}')
+    assert hub() == 1 and "hub_session" not in saved(), "no session id, no change"
+    assert hub(env={**no_id, "CLAUDE_CODE_SESSION_ID": "hub00001-rest"}) == 0
+    assert json.loads(saved()) == {"auto_cleanup": False, "cleanup_threshold": 340000, "hub_session": "hub00001-rest"}
+
+    out = lambda sid, prompt: hook([ROUTER], {"session_id": sid, "prompt": prompt})[1]
+    ctx = lambda sid, prompt: json.loads(out(sid, prompt))["hookSpecificOutput"]["additionalContext"]
+    assert ctx("hub00001-rest", "write a regex parser") == router.HUB, "the hub gets its reminder, not the Codex rules"
+    assert out("hub00001-rest", "<task-notification> done </task-notification>") == ""
+    assert "CODEX-ABLE" in ctx("task0001-rest", router.TASK + " write a regex parser"), "task sessions route as before"
+    assert ctx("othr0001-rest", "hello") == router.REMINDER
+    for sid, n in (("hub00001-rest", 200000), ("task0001-rest", 80000), ("othr0001-rest", 150000)):
+        guard("stop", {"session_id": sid, "transcript_path": transcript("hub-" + sid[:4], [user("go"), reply(n)])})
+    h = json.loads(hook([GUARD, "stats", "--json"], {})[1])["hub"]
+    assert h == {"session": "hub00001", "prompts": 1, "peak": 200000, "task_sessions": 1,
+                 "task_median_peak": 80000, "other_median_peak": 150000}, h
+    assert "Hub: hub00001, 1 prompts, peak 200,000; 1 task sessions" in hook([GUARD, "stats"], {})[1]
+
+    assert hub("off") == 0 and json.loads(saved()) == {"auto_cleanup": False, "cleanup_threshold": 340000}
+    assert ctx("hub00001-rest", "write a regex parser") != router.HUB
+    setup("{not json")
+    assert hub("abc") == 1 and saved() == "{not json", "an unreadable config is left alone"
+    os.remove(cfg)
+
 if __name__ == "__main__":
     tests = [f for name, f in sorted(globals().items()) if name.startswith("test_")]
     for t in tests:

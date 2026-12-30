@@ -175,6 +175,20 @@ What it cannot do: no hook can run `/compact` or clear a conversation. Claude Co
 
 That is a token count of at least 100000; Claude Code compacts by itself as the context approaches it. Set it above `cleanup_threshold` so the handoff is written first.
 
+## Hub session
+
+Keep one conversation for managing work and start each task as its own linked session under it. In the conversation you want as the hub, run:
+
+```
+python ~/.claude/hooks/token-guard.py hub
+```
+
+With the plugin install, ask Claude to "make this the Tollgate hub": the `token-setup` skill knows where the script is. Run it from the hub's own Bash tool: it reads the session id from `CLAUDE_CODE_SESSION_ID` and stores it as `hub_session` in `~/.claude/tollgate.json`, keeping the other keys. `hub off` clears it; `hub <session id>` sets another session.
+
+In the hub, the router sends a hub reminder instead of the Codex one: start each new task you name as its own linked session with fresh context, its brief beginning `Hub task:`, and answer questions and quick checks in the hub. Automated messages, task-session reports included, still get nothing. A hook cannot open a session, so this is a reminder to Claude, not a rule it cannot break. Task sessions route to Codex as before.
+
+Stats show the hub's prompts and largest context, the number of task sessions (counted by their `Hub task:` brief) and their median peak context against all other sessions. Whether the hub saves tokens is not measured yet: compare those medians after a few weeks.
+
 ## Limits
 
 - These hooks are nudges, not a security boundary. They fail open: if a script crashes, the tool call goes ahead. The Read guard does not cover shell reads such as `cat`.

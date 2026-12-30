@@ -1,6 +1,6 @@
 ---
 name: "token-setup"
-description: "Set up global and per-project token-saving configuration for Claude Code on Windows. Use whenever the user asks to save tokens, reduce Claude token usage, set up CLAUDE.md, configure .claudeignore or file exclusions, install token tools (RTK, Caveman, Headroom, Codebase Memory MCP, Claude Code Router), or wants Claude to be less verbose. Also trigger when starting a new project, applying config to existing projects, when the user says they are running out of tokens, or when they ask for Tollgate stats, whether the token setup is working, or about auto-cleanup. Covers VFX/CG pipeline projects using Blender, Unreal Engine, USD, ACES, and Python tooling on Windows 11."
+description: "Set up global and per-project token-saving configuration for Claude Code on Windows. Use whenever the user asks to save tokens, reduce Claude token usage, set up CLAUDE.md, configure .claudeignore or file exclusions, install token tools (RTK, Caveman, Headroom, Codebase Memory MCP, Claude Code Router), or wants Claude to be less verbose. Also trigger when starting a new project, applying config to existing projects, when the user says they are running out of tokens, or when they ask for Tollgate stats, whether the token setup is working, about auto-cleanup, or to make a session the Tollgate hub. Covers VFX/CG pipeline projects using Blender, Unreal Engine, USD, ACES, and Python tooling on Windows 11."
 ---
 
 # Token Setup
@@ -291,6 +291,16 @@ Routine, weekly or after any change to plugins, skills, MCP servers or CLAUDE.md
 2. Read the pointers.
 3. Change one thing (step 2 of this skill is usually where the tokens are).
 4. Open a new session, work as usual, run the report again and compare the baseline.
+
+## Hub session
+
+When the user asks to make this session the Tollgate hub (the management conversation that starts each task as its own linked session), run the script from this session's Bash tool, same folder as the stats report:
+
+```bash
+python "<plugin folder>/hooks/token-guard.py" hub
+```
+
+It reads the session id from `CLAUDE_CODE_SESSION_ID` and stores it as `hub_session` in `~/.claude/tollgate.json`. Add `off` to clear the hub. Report the line it prints. From the next typed prompt in the hub, the router sends the hub reminder in place of the Codex one.
 
 ## Auto-cleanup
 
