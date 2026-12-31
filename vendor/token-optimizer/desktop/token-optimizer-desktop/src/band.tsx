@@ -18,14 +18,48 @@ export function tonesFor(p: Palette): Tones {
 
 // ---- drawing ----
 
-const ring = (p: number, color: string, track: string, cold: boolean): string => {
+const HEX = /^#[0-9a-f]{6}$/i
+/** `hex` moved toward `to` by `w` (0 to 1); a colour that is not `#rrggbb` comes back as it is. */
+function mix(hex: string, to: string, w: number): string {
+  if (!HEX.test(hex) || !HEX.test(to)) return hex
+  const a = parseInt(hex.slice(1), 16)
+  const b = parseInt(to.slice(1), 16)
+  return '#' + [16, 8, 0].map(s => Math.round(((a >> s) & 255) * (1 - w) + ((b >> s) & 255) * w).toString(16).padStart(2, '0')).join('')
+}
+/** `#rrggbb` with an alpha, for a tint that reads on the app's light and dark grounds alike. */
+const alpha = (hex: string, a: number): string => (HEX.test(hex) ? hex + Math.round(a * 255).toString(16).padStart(2, '0') : hex)
+
+/**
+ * The glass card the band sits on: the prompt's own edge colour and a faint neutral tint. The desktop gives
+ * the band no light/dark signal, so the fill is a grey that lifts a dark ground as much as it shades a light one.
+ */
+const GLASS = { borderStyle: 'round', borderColor: 'promptBorder', backgroundColor: '#7878800f', paddingY: 0.5 } as const
+/** The drop shadow under the main action (the app draws it black in light mode, light in dark). */
+const SHADOW = '#0000004d'
+
+/**
+ * The ring lit from the upper left: the arc runs from a lighter tint to its full colour, and one soft
+ * reflection sits on the ring. `id` names the gradient, unique per mark in case pictures share a page.
+ */
+const ring = (p: number, color: string, track: string, cold: boolean, id: string): string => {
   const c = 2 * Math.PI * 7
   const bg = cold ? `stroke="${color}" stroke-dasharray="2.2 2.2"` : `class="t" stroke="${track}"`
   return (
     `<circle cx="10" cy="10" r="7" fill="none" stroke-width="3.2" ${bg}/>` +
-    (p > 0 ? `<circle cx="10" cy="10" r="7" fill="none" stroke-width="3.2" stroke="${color}" stroke-linecap="round" stroke-dasharray="${((c * p) / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 10 10)"/>` : '')
+    (p > 0
+      ? `<defs><linearGradient id="${id}" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${mix(color, '#ffffff', 0.42)}"/><stop offset="1" stop-color="${color}"/></linearGradient></defs>` +
+        `<circle cx="10" cy="10" r="7" fill="none" stroke-width="3.2" stroke="url(#${id})" stroke-linecap="round" stroke-dasharray="${((c * p) / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 10 10)"/>`
+      : '') +
+    (cold ? '' : '<path d="M3.94 6.5A7 7 0 0 1 7.04 3.66" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="1.1" stroke-linecap="round"/>')
   )
 }
+
+/** A grade tile with depth: a top-lit gradient, a sheen over its upper part and a fine inner edge. */
+const tile = (color: string, id: string): string =>
+  `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${mix(color, '#ffffff', 0.28)}"/><stop offset="1" stop-color="${mix(color, '#000000', 0.1)}"/></linearGradient></defs>` +
+  `<rect x="1" y="1" width="18" height="18" rx="5" fill="url(#${id})"/>` +
+  '<path d="M1 6a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5v1.6c-5.4 1.9-12.6 1.9-18 0z" fill="#ffffff" fill-opacity="0.24"/>' +
+  '<rect x="1.5" y="1.5" width="17" height="17" rx="4.5" fill="none" stroke="#ffffff" stroke-opacity="0.28"/>'
 
 /**
  * The desktop gives the band no light/dark signal (the config's theme is the
@@ -46,11 +80,12 @@ const esc = (v: string): string => v.replace(/&/g, '&amp;').replace(/"/g, '&quot
 /** A mark's ring or grade badge, as the artifact draws it: the colour lives here, the text stays ink. */
 function markSvg(mark: Mark, t: Tones): string {
   const color = toneColor(mark.tone, t)
+  const id = `to-${mark.id}`
   const right =
     mark.badge !== undefined
-      ? `<rect x="1" y="1" width="18" height="18" rx="5"${mark.tone === 'none' ? ' class="tf"' : ''} fill="${mark.tone === 'none' ? t.track : color}"/>` +
+      ? (mark.tone === 'none' ? `<rect x="1" y="1" width="18" height="18" rx="5" class="tf" fill="${t.track}"/>` : tile(color, id)) +
         `<text x="10" y="14" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="${t.card}">${esc(mark.badge)}</text>`
-      : ring(mark.ringPercent ?? 0, color, t.track, mark.tone === 'cold')
+      : ring(mark.ringPercent ?? 0, color, t.track, mark.tone === 'cold', id)
   return themed(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" role="img" aria-label="${esc(mark.alt)}"><title>${esc(mark.alt)}</title>${right}</svg>`)
 }
 
@@ -89,16 +124,28 @@ export type Model = {
   autoCleanup?: boolean | null
   /** Clawd's pictures, bottom first: the previous pose stays beneath a new one while it fades in. */
   clawd: ClawdLayer[]
+  /** The soft glows under the savings chip and the main action. Off when the band shares its row with another mod's, since a tree holding another's drawing refuses a blur. */
+  glow?: boolean
 }
 
 export type ClawdLayer = { key: string; source: string; alt: string }
 export type Handlers = { act: (id: ActionId) => void; dashboard: () => void; details: () => void; size: () => void; autoCleanup?: () => void }
 
+/**
+ * A soft shadow or glow under a control, offset down so it reads as depth: a blurred fill placed first, the
+ * control drawn sharp over it. Where the app draws no blur (reduced transparency, no GPU) it stays a faint tint.
+ */
+function glowUnder(D: Desktop, fill: string) {
+  const { Box } = D
+  return <Box position="absolute" top={0.45} bottom={-0.25} left={1} right={1} blur={1} backgroundColor={fill} />
+}
+
 /** The green savings chip right after the sentence: the shared headline's own words, a press opens the dashboard like `Dashboard ↗` does. */
-function savingsChip(D: Desktop, pill: SavingsPill, t: Tones, on: Handlers) {
+function savingsChip(D: Desktop, pill: SavingsPill, t: Tones, on: Handlers, glow = false) {
   const { Box, Button, Text } = D
   return (
-    <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={1} paddingX={1} borderStyle="round" borderColor={t.good}>
+    <Box position="relative" flexDirection="row" alignItems="center" columnGap={1} flexShrink={1} paddingX={1} borderStyle="round" borderColor={alpha(t.good, 0.45)} backgroundColor={alpha(t.good, 0.1)}>
+      {glow ? glowUnder(D, alpha(t.good, 0.22)) : ''}
       {icon(D, 'saved', t.good)}
       {/* In a narrow window the words wrap inside the outline instead of running off the edge (#356). */}
       <Button key="savings-pill" plain label={`${pill.text} ↗`} onPress={() => on.dashboard()}>
@@ -116,7 +163,7 @@ function markRow(D: Desktop, markList: Mark[], cardList: Card[], t: Tones, on: H
       {markList.map((mark, i) => (
         <Box key={`mark-${mark.id}`} position="relative" flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
           <Svg source={markSvg(mark, t)} alt={mark.alt} width={20} height={20} />
-          <Text bold>{mark.value}</Text>
+          <Text weight="semibold" tabular>{mark.value}</Text>
           {/* Always labelled: without the word, nobody knows which number is which. */}
           <Text>{mark.label}</Text>
           {(() => {
@@ -198,7 +245,7 @@ function detailRow(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOptions) 
     detail.savings.state === 'unavailable' || (snap.savingsLoading && !snap.savings) ? (
       <Box flexDirection="row" alignItems="center" columnGap={1}>
         {icon(D, 'saved', t.ink)}
-        <Text>{m.savingsReason ?? (snap.savingsLoading ? 'Still counting savings.' : detail.savings.reason) ?? 'Savings appear once Token Optimizer has measured some.'}</Text>
+        <Text>{m.savingsReason ?? (snap.savingsLoading ? 'Still counting savings.' : detail.savings.reason) ?? 'Savings appear once Tollgate has measured some.'}</Text>
       </Box>
     ) : savingsRetryNote(m.savingsRefreshFailed, m.savingsComputedAt, snap.now) ? <Text>{savingsRetryNote(m.savingsRefreshFailed, m.savingsComputedAt, snap.now)}</Text> : ''
 
@@ -243,7 +290,7 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   return (
     // Keyed: the whole band is one hover zone (the desktop reveals within a keyed Box,
     // not across separate hover groups), so a pointer anywhere on it reveals a mark's card.
-    <Box key="band" flexDirection="column" paddingX={1} rowGap={1}>
+    <Box key="band" flexDirection="column" paddingX={1} rowGap={1} {...GLASS}>
       <Box flexDirection="row" alignItems="center" columnGap={2}>
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
           {/* Box sizes count text cells on desktop, so the bottom picture sizes the stack and the new one sits over it.
@@ -271,12 +318,19 @@ export function drawBand(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
         <Box flexDirection="column" flexGrow={1} flexShrink={1} rowGap={1}>
           <Box flexDirection="row" alignItems="center" justifyContent="space-between" columnGap={2}>
             <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1} rowGap={1} flexShrink={1}>
-              <Text bold>Tollgate</Text>
+              <Text weight="semibold">Tollgate</Text>
               {icon(D, say.icon, toneColor(say.tone, t))}
               <Text wrap="wrap">{runsOf(D, say.runs, t)}</Text>
-              {pill !== null ? savingsChip(D, pill, t, on) : ''}
+              {pill !== null ? savingsChip(D, pill, t, on, m.glow) : ''}
             </Box>
-            {say.action ? <Button key="action" variant="primary" label={say.action.label} onPress={() => on.act(say.action!.id)} /> : ''}
+            {say.action ? (
+              <Box position="relative" flexShrink={0}>
+                {m.glow ? glowUnder(D, SHADOW) : ''}
+                <Button key="action" variant="primary" label={say.action.label} onPress={() => on.act(say.action!.id)} />
+              </Box>
+            ) : (
+              ''
+            )}
           </Box>
           {/* One line while it fits; narrow, whole marks wrap (see markRow). */}
           {markRow(D, markList, cardList, t, on)}
@@ -296,7 +350,7 @@ export function drawSlim(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
   const pill = side.kind === 'none' && m.showSavingsChip !== false ? savingsPill(snap, say, 'slim') : null
   return (
     // Keyed like the full band: the same one hover zone for the marks' cards.
-    <Box key="band" flexDirection="column" paddingX={1} rowGap={1}>
+    <Box key="band" flexDirection="column" paddingX={1} rowGap={1} {...GLASS}>
     <Box flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={2}>
       {/* The same layered pictures as the full band (same poses and fades), just small. */}
       <Box position="relative" flexShrink={0}>
@@ -317,7 +371,10 @@ export function drawSlim(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
       {side.kind === 'action' ? (
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
           {icon(D, side.icon, toneColor(side.tone, t))}
-          <Button key="action" variant="primary" label={side.action.label} onPress={() => on.act(side.action!.id)} />
+          <Box position="relative" flexShrink={0}>
+            {m.glow ? glowUnder(D, SHADOW) : ''}
+            <Button key="action" variant="primary" label={side.action.label} onPress={() => on.act(side.action!.id)} />
+          </Box>
         </Box>
       ) : side.kind === 'warn' ? (
         <Box flexDirection="row" alignItems="center" columnGap={1} flexShrink={0}>
@@ -325,7 +382,7 @@ export function drawSlim(D: Desktop, m: Model, on: Handlers, timeOpts: FormatOpt
           <Text>{runsOf(D, side.runs, t)}</Text>
         </Box>
       ) : pill !== null ? (
-        savingsChip(D, pill, t, on)
+        savingsChip(D, pill, t, on, m.glow)
       ) : (
         ''
       )}

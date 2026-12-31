@@ -1477,12 +1477,15 @@ export const register: Register = on => {
       autoCleanup: () => void toggleTollgateAuto($),
     }
     const D = $.ui.resolve(e)
-    const band = bandSize() === 'slim' ? drawSlim(D, model, handlers, timeOpts) : drawBand(D, model, handlers, timeOpts)
     // The band shares AbovePrompt (#263): the bands of mods later in the chain go beneath
     // ours. Nothing beneath (the engine's own empty band) draws ours alone, as before; a
     // mod beneath that throws costs its own band, never ours.
     const beneath = await attempt(() => next(e), null)
-    if (beneath === null || beneath.type === 'engine') return band
+    const alone = beneath === null || beneath.type === 'engine'
+    // A tree that holds another's drawing refuses a blur, so a shared band draws without its glows.
+    const drawn: Model = { ...model, glow: alone }
+    const band = bandSize() === 'slim' ? drawSlim(D, drawn, handlers, timeOpts) : drawBand(D, drawn, handlers, timeOpts)
+    if (alone) return band
     return (
       <D.Box flexDirection="column">
         {band}
