@@ -29,7 +29,7 @@ DANGER = re.compile(r"--dangerously-[\w-]+|--yolo\b|danger-full-access", re.I)
 ARG = r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
 INJECTED = ("<task-notification", "<system-reminder", "<local-command", "<command-name", "<command-message",
             "<agent-message", "<ci-monitor-event", "<side-sessions-event", "Another Claude session sent a message",
-            "[SYSTEM NOTIFICATION")
+            "<cross-session-message", "[SYSTEM NOTIFICATION")
 
 
 def out(obj):
