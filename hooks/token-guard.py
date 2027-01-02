@@ -453,11 +453,13 @@ def stats(as_json=False):
     since = events[first]["t"] if first is not None else None
     legacy = {id(e) for e in events[:first or 0] if e.get("e") == "prompt"}  # log order, not times: seconds can tie
     peaks, growth, flagged, followed, missed, unflagged = [], [], 0, 0, [], []
-    for evs in sessions.values():
+    peak = {}
+    for s, evs in sessions.items():
         stops = [num(e) for e in evs if e.get("e") == "stop"]
         base = next((num(e) for e in evs if e.get("e") == "base"), 0)
         if stops:
             peaks.append(max(stops))
+            peak[s] = peaks[-1]
             if base:
                 growth.append((base, max(stops)))
         pending = last = None
@@ -482,6 +484,21 @@ def stats(as_json=False):
 
     cfg = config()
     thr = threshold(cfg)
+    prompts = kinds.get("prompt", [])
+    # The hub is the configured session, so its numbers need no marker that a rollover could drop; the
+    # sessions marked as a hub before it are left out of "other sessions".
+    hub_id = cfg.get("hub_session")
+    hub = hub_id[:8] if isinstance(hub_id, str) and hub_id else None
+    past_hubs = {e.get("s") for e in prompts if e.get("hub") is True}
+    opening = {}
+    for e in prompts:
+        opening.setdefault(e.get("s"), e)
+    task_s = {s for s, e in opening.items() if e.get("task") is True}  # a task session opens with its brief
+
+    def median_peak(ss):
+        xs = [peak[s] for s in ss if s in peak]
+        return med(xs) if xs else None
+
     r = {
         "events": len(events), "from": events[0]["t"][:10] if events else None,
         "to": events[-1]["t"][:10] if events else None, "sessions": len(sessions),
@@ -498,6 +515,11 @@ def stats(as_json=False):
         "flagged_not_followed": missed, "codex_after_unflagged": unflagged,
         "auto_cleanup": cfg.get("auto_cleanup") is True, "cleanup_threshold": thr,
         "cleanup_triggers": len(kinds.get("cleanup", [])),
+        "hub": {"session": hub,
+                "prompts": sum(e.get("hub") is True and e.get("s") == hub for e in prompts) if hub else 0,
+                "peak": peak.get(hub) if hub else None,
+                "task_sessions": len(task_s), "task_median_peak": median_peak(task_s),
+                "other_median_peak": median_peak(set(peak) - past_hubs - task_s - {hub})},
     }
 
     tips, order = [], sorted(weeks)
@@ -541,9 +563,43 @@ def stats(as_json=False):
           f"Codex run; {r['codex_runs']} Codex runs in total; {r['automated_messages']} automated messages skipped")
     print(f"Auto-cleanup: {'on' if r['auto_cleanup'] else 'off'}, threshold {thr:,} tokens, "
           f"{r['cleanup_triggers']} triggers")
+    h, fmt = r["hub"], lambda n: "none" if n is None else f"{n:,}"
+    if h["session"] or h["prompts"] or h["task_sessions"]:
+        print(f"Hub: {h['session'] or 'off'}, {h['prompts']} prompts, peak {fmt(h['peak'])}; {h['task_sessions']} task "
+              f"sessions, median peak {fmt(h['task_median_peak'])} (other sessions {fmt(h['other_median_peak'])})")
+    else:
+        print("Hub: off")
     print("\nPointers")
     for tip in tips or ["Nothing to change yet."]:
         print("  - " + tip)
+
+
+def set_hub(arg):
+    try:  # merge into the config, never overwrite one that cannot be read
+        with open(CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        cfg = {}
+    except (OSError, ValueError) as err:
+        return f"Not changed: cannot read {CONFIG} ({err})."
+    if not isinstance(cfg, dict):
+        return f"Not changed: {CONFIG} is not a JSON object."
+    sid = "" if arg == "off" else arg or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not sid and arg != "off":
+        return "No session id: run this from the session's own Bash tool, or pass the id."
+    if sid:
+        cfg["hub_session"] = sid
+    else:
+        cfg.pop("hub_session", None)
+    tmp = CONFIG + ".tmp"  # written whole, then swapped in: an interrupted write leaves the old file
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(tmp, CONFIG)
+    except OSError as err:
+        return f"Not changed: cannot write {CONFIG} ({err})."
+    print(f"Hub set to session {sid[:8]}: its typed prompts get the hub reminder." if sid else "Hub off.")
 
 
 MODES = {"read": read_cap, "pre": codex_pre, "codex": codex_check, "stop": stop_check}
@@ -552,9 +608,11 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "stats":  # run by hand, reads no stdin
         sys.exit(stats("--json" in sys.argv[2:]))
+    if mode == "hub":  # run by hand, reads no stdin
+        sys.exit(set_hub(sys.argv[2] if len(sys.argv) > 2 else ""))
     handler = MODES.get(mode)
     if not handler:
-        sys.exit("usage: token-guard.py " + "|".join(MODES) + "|stats [--json]")
+        sys.exit("usage: token-guard.py " + "|".join(MODES) + "|stats [--json]|hub [off|<session id>]")
     try:
         payload = json.load(sys.stdin.buffer)  # bytes: Windows would decode piped text as cp1252
     except ValueError:
