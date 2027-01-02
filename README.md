@@ -57,7 +57,7 @@ The plugin also adds the `/tollgate:token-setup` skill: a step-by-step token-sav
 /plugin install token-optimizer@tollgate
 ```
 
-Claude Code refreshes an installed plugin only when its version string changes. After any change under `vendor/token-optimizer/`, raise the patch number in `vendor/token-optimizer/.claude-plugin/plugin.json` (Tollgate's copy is 5.13.88); after a subtree pull, keep whichever version is higher and raise it if they are equal.
+Claude Code refreshes an installed plugin only when its version string changes. After any change under `vendor/token-optimizer/`, raise the patch number in `vendor/token-optimizer/.claude-plugin/plugin.json` (Tollgate's copy is 5.13.89); after a subtree pull, keep whichever version is higher and raise it if they are equal.
 
 Install it from one marketplace only. If you already have `token-optimizer@alexgreensh-token-optimizer`, uninstall that first, or both copies run their hooks.
 
