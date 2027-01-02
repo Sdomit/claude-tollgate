@@ -200,8 +200,12 @@ def test_router():
     for auto in ("Another Claude session sent a message: <agent-message from=\"a1\"> fix the tests in parser.py",
                  "<task-notification> <task-id>b1</task-id> write tests </task-notification>",
                  "[SYSTEM NOTIFICATION - NOT USER INPUT] fix the bug in main.py",
-                 "This session is being continued from a previous conversation. implement the parser"):
+                 "This session is being continued from a previous conversation. implement the parser",
+                 "<cross-session-message from=\"s2\"> fix the tests in parser.py </cross-session-message>"):
         assert ctx(auto) == "", auto
+    pasted = "<pasted_content id=\"ab12\">\nfix the bug in main.py\n</pasted_content id=\"ab12\"> what is this?"
+    assert "CODEX-ABLE" not in ctx(pasted) and "CODEX-ABLE" not in ctx("<pasted_content>write main.py</pasted_content>")
+    assert "CODEX-ABLE" in ctx("write a regex parser <pasted_content>the log</pasted_content>")
     assert "CODEX-ABLE" in ctx("<b>write a regex parser</b>")  # a typed prompt that starts with markup still counts
     assert ctx("<command-name>/model</command-name>") == "" and ctx("<system-reminder>fix main.py</system-reminder>") == ""
     assert "CODEX-ABLE" in ctx("<system-reminder>note</system-reminder> write a regex parser")
