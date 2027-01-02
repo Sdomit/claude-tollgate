@@ -31,8 +31,25 @@ AUTOMATED = ("Another Claude session sent a message", "<cross-session-message", 
              "This session is being continued from a previous conversation", "Base directory for this skill:")
 # Reminder blocks the app may put before a message; what follows them decides what the message is.
 REMINDERS = re.compile(r"^(?:\s*<system-reminder>.*?</system-reminder>)+", re.S)
-# Text the user pasted is not what they asked for, so it does not decide the flag.
-PASTED = re.compile(r"<pasted_content\b.*?</pasted_content[^>]*>", re.S)
+PASTED = "<pasted_content"
+
+
+def unpasted(text):
+    """Text the user pasted is not what they asked for, so it does not decide the flag.
+    A block ends at the closing tag that repeats its opener's id; one scan, no rescans."""
+    kept, i = [], 0
+    while (start := text.find(PASTED, i)) >= 0:
+        head = text.find(">", start)
+        if head < 0:
+            break
+        closer = "</" + text[start + 1:head + 1]
+        end = text.find(closer, head)
+        if end < 0:
+            break
+        kept.append(text[i:start])
+        i = end + len(closer)
+    kept.append(text[i:])
+    return " ".join(kept)
 
 STATS = os.path.expanduser("~/.claude/tollgate-stats.jsonl")
 CONFIG = os.path.expanduser("~/.claude/tollgate.json")  # "hub_session": the management session's id
@@ -99,7 +116,7 @@ def main():
         return
 
     in_hub = bool(sid) and sid == hub()
-    flagged = not in_hub and codexable(PASTED.sub(" ", typed))
+    flagged = not in_hub and codexable(unpasted(typed))
     event = {"s": str(sid or "")[:8], "e": "prompt", "flag": flagged}
     if in_hub:
         event["hub"] = True

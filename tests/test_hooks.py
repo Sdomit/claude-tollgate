@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
 GUARD = os.path.join(HOOKS, "token-guard.py")
@@ -206,6 +207,11 @@ def test_router():
     pasted = "<pasted_content id=\"ab12\">\nfix the bug in main.py\n</pasted_content id=\"ab12\"> what is this?"
     assert "CODEX-ABLE" not in ctx(pasted) and "CODEX-ABLE" not in ctx("<pasted_content>write main.py</pasted_content>")
     assert "CODEX-ABLE" in ctx("write a regex parser <pasted_content>the log</pasted_content>")
+    inner = "<pasted_content id=\"c3\">a </pasted_content> fix the bug in main.py</pasted_content id=\"c3\"> what is this?"
+    assert "CODEX-ABLE" not in ctx(inner)  # only the closer with the opener's id ends the block
+    started = time.time()
+    router.unpasted("<pasted_content </pasted_content " * 50000)
+    assert time.time() - started < 1  # unclosed blocks do not make it rescan the prompt
     assert "CODEX-ABLE" in ctx("<b>write a regex parser</b>")  # a typed prompt that starts with markup still counts
     assert ctx("<command-name>/model</command-name>") == "" and ctx("<system-reminder>fix main.py</system-reminder>") == ""
     assert "CODEX-ABLE" in ctx("<system-reminder>note</system-reminder> write a regex parser")
